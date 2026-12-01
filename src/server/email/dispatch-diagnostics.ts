@@ -13,6 +13,12 @@ import {
   resolveEffectiveSendingTimezone,
   type SendingWindowOptions,
 } from "@/server/email/timezone";
+import {
+  formatSendingScheduleSummary,
+  WEEKDAY_SHORT_LABELS,
+} from "@/lib/sending-window";
+
+export { formatSendingScheduleSummary };
 
 export type DispatchSkipReason =
   | "sending_window_closed_campaign_tz"
@@ -37,50 +43,8 @@ export function incrementSkipReason(
   counts[reason] = (counts[reason] || 0) + delta;
 }
 
-const WEEKDAY_SHORT: Record<number, string> = {
-  1: "Mon",
-  2: "Tue",
-  3: "Wed",
-  4: "Thu",
-  5: "Fri",
-  6: "Sat",
-  7: "Sun",
-  0: "Sun",
-};
-
 function isDayInAllowedList(weekdayNum: number, activeDays: number[]): boolean {
   return activeDays.some((d) => d === weekdayNum || (weekdayNum === 7 && d === 0));
-}
-
-/**
- * Formats sending window schedule consistently for UI summaries.
- */
-export function formatSendingScheduleSummary(options: SendingWindowOptions): string {
-  const tz = normalizeIanaTimezone(options.timezone) || "UTC";
-  const start = options.startHour !== undefined && options.startHour !== null ? options.startHour : 9;
-  const end = options.endHour !== undefined && options.endHour !== null ? options.endHour : 18;
-  const activeDays =
-    options.daysOfWeek && options.daysOfWeek.length > 0 ? options.daysOfWeek : [1, 2, 3, 4, 5];
-
-  const normalizedDays = Array.from(
-    new Set(activeDays.map((d) => (d === 0 ? 7 : d)).filter((d) => d >= 1 && d <= 7))
-  ).sort((a, b) => a - b);
-
-  let daysLabel = "Mon–Fri";
-  if (normalizedDays.length === 7) {
-    daysLabel = "Every day";
-  } else if (
-    normalizedDays.length === 5 &&
-    normalizedDays.every((v, idx) => v === idx + 1)
-  ) {
-    daysLabel = "Mon–Fri";
-  } else {
-    daysLabel = normalizedDays.map((d) => WEEKDAY_SHORT[d] || "").filter(Boolean).join(", ");
-  }
-
-  const startStr = `${String(start).padStart(2, "0")}:00`;
-  const endStr = `${String(end).padStart(2, "0")}:00`;
-  return `${startStr}–${endStr} ${tz} (${daysLabel})`;
 }
 
 /**
@@ -124,7 +88,7 @@ export function computeNextSendingWindowOpen(
           timezone: safeTz,
         };
       }
-      const dayName = WEEKDAY_SHORT[probeParts.weekdayNum] || "";
+      const dayName = WEEKDAY_SHORT_LABELS[probeParts.weekdayNum] || "";
       return {
         isOpen: false,
         nextOpenLabel: `${dayName ? `${dayName} ` : ""}${startStr} ${safeTz}`,

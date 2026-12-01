@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { formatSendingScheduleSummary } from "@/lib/sending-window";
 
 export interface CampaignDetail {
   campaign: any;
@@ -353,8 +354,16 @@ export function CampaignDetailClient({
             <Layers size={15} className="text-primary" /> Multi-Step Campaign Funnel
           </h2>
           <span className="text-xs text-muted">
-            Timezone: <strong className="text-fg">{campaign.timezone || "UTC"}</strong> &bull; Jitter:{" "}
-            {campaign.jitter_min_sec || 60}s - {campaign.jitter_max_sec || 180}s
+            Window:{" "}
+            <strong className="text-fg">
+              {formatSendingScheduleSummary({
+                timezone: campaign.timezone,
+                startHour: campaign.send_window?.startHour,
+                endHour: campaign.send_window?.endHour,
+                daysOfWeek: campaign.days_of_week,
+              })}
+            </strong>{" "}
+            &bull; Jitter: {campaign.jitter_min_sec || 60}s - {campaign.jitter_max_sec || 180}s
           </span>
         </div>
 
