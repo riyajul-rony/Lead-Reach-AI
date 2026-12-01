@@ -1,8 +1,13 @@
 import dns from "node:dns";
-import { ImapFlow } from "imapflow";
 import { db } from "@/server/db";
 import { decrypt } from "@/server/crypto";
 import { logger } from "@/server/logger";
+import {
+  attachImapErrorListener,
+  createSafeImapClient,
+  runWithTimeout,
+  safeCloseImapClient,
+} from "@/server/email/imap-client";
 import {
   type AdaptiveAccountPlanType,
   type AdaptiveWorkspaceTier,
@@ -205,23 +210,31 @@ export async function detectAccountAgeViaImap(
   }
 
   const secure = config.security === "ssl" || Number(config.port || 993) === 993;
-  const client: ImapReadOnlyClientLike = options?.createClient
-    ? options.createClient()
-    : (new ImapFlow({
-        host: config.host.trim(),
-        port: Number(config.port) || 993,
-        secure,
-        auth: {
-          user: config.username.trim(),
-          pass: config.password,
-        },
-        logger: false,
-        connectionTimeout: 7000,
-        greetingTimeout: 5000,
-        tls: { rejectUnauthorized: false },
-      }) as unknown as ImapReadOnlyClientLike);
+  let client: ImapReadOnlyClientLike;
+  let getLastError: () => { message: string; code?: string } | null = () => null;
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (options?.createClient) {
+    client = options.createClient();
+    getLastError = attachImapErrorListener(client as unknown as { on?: (...args: any[]) => unknown }, {
+      host: config.host,
+    });
+  } else {
+    const safe = createSafeImapClient({
+      host: config.host,
+      port: Number(config.port) || 993,
+      secure,
+      user: config.username,
+      pass: config.password,
+      connectionTimeout: 7000,
+      greetingTimeout: 5000,
+      socketTimeout: 12_000,
+      tls: { rejectUnauthorized: false },
+    });
+    client = safe.client as unknown as ImapReadOnlyClientLike;
+    getLastError = safe.getLastError;
+  }
+
+  let timedOutOrSocketErrored = false;
   try {
     const run = async (): Promise<AgeDetectionResult> => {
       await client.connect();
@@ -288,18 +301,21 @@ export async function detectAccountAgeViaImap(
           ageSource: "imap",
         };
       } finally {
-        lock.release();
+        try {
+          lock?.release?.();
+        } catch {}
       }
     };
 
-    return await Promise.race([
-      run(),
-      new Promise<AgeDetectionResult>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("IMAP age check timeout")), DEFAULT_IMAP_TIMEOUT_MS);
-      }),
-    ]);
+    return await runWithTimeout(run(), DEFAULT_IMAP_TIMEOUT_MS, "IMAP age check timeout");
   } catch (err: any) {
-    logger.warn({ err: err?.message, host: config.host }, "IMAP age detection fell back to new tier");
+    if (/timeout/i.test(String(err?.message || "")) || err?.code === "ETIMEDOUT") {
+      timedOutOrSocketErrored = true;
+    }
+    logger.warn(
+      { host: config.host, code: err?.code, err: err?.message },
+      "IMAP age detection fell back to new tier"
+    );
     return {
       detectedAgeDays: 0,
       messageCount: 0,
@@ -307,10 +323,9 @@ export async function detectAccountAgeViaImap(
       warning: "Could not verify account age",
     };
   } finally {
-    if (timer) clearTimeout(timer);
-    try {
-      await client.logout();
-    } catch {}
+    await safeCloseImapClient(client as any, {
+      forceClose: timedOutOrSocketErrored || Boolean(getLastError()),
+    });
   }
 }
 

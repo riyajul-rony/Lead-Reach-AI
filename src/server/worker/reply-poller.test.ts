@@ -1,5 +1,8 @@
-import { describe, it, expect } from "vitest";
-import { isAutoReplyMessage, isBounceMessage } from "./reply-poller";
+import { EventEmitter } from "node:events";
+import { describe, it, expect, vi } from "vitest";
+import { isAutoReplyMessage, isBounceMessage, pollInboxesForReplies } from "./reply-poller";
+import { accountHasWorkingReplyDetection, createEmailAccount } from "@/server/email/account-service";
+import { getReplyCapabilityInfo } from "@/lib/warmup-ui";
 import { db } from "@/server/db";
 
 describe("Phase 6: Compliance, Unsubscribe & Reply Detection", () => {
@@ -193,6 +196,140 @@ describe("Phase 6: Compliance, Unsubscribe & Reply Detection", () => {
 
       expect(updatedRecipient?.status).toBe("replied");
       expect(updatedRecipient?.next_followup_at).toBeNull();
+    });
+  });
+
+  describe("5. IMAP Error Event & Hanging Socket Resilience", () => {
+    it("handles ImapFlow 'error' event (ETIMEDOUT) and hanging connections without crashing and still polls healthy accounts", async () => {
+      const userId = `user-imap-resilience-${Date.now()}`;
+      await db.users.create({
+        data: {
+          id: userId,
+          email: `${userId}@example.com`,
+          name: "Resilience Tester",
+          role: "user",
+        },
+      });
+
+      const errorAcc = await createEmailAccount(userId, {
+        label: "Socket Error Account",
+        from_email: `sockerr-${Date.now()}@example.com`,
+        smtp_host: "smtp.example.com",
+        smtp_port: 587,
+        smtp_username: "sockerr@example.com",
+        smtp_password: "secret-password-never-log",
+        imap_host: "imap.broken-socket.example.com",
+        imap_port: 993,
+      });
+
+      const hangAcc = await createEmailAccount(userId, {
+        label: "Hanging Account",
+        from_email: `hang-${Date.now()}@example.com`,
+        smtp_host: "smtp.example.com",
+        smtp_port: 587,
+        smtp_username: "hang@example.com",
+        smtp_password: "secret-password-never-log",
+        imap_host: "imap.hanging.example.com",
+        imap_port: 993,
+      });
+
+      const healthyAcc = await createEmailAccount(userId, {
+        label: "Healthy Account",
+        from_email: `healthy-${Date.now()}@example.com`,
+        smtp_host: "smtp.example.com",
+        smtp_port: 587,
+        smtp_username: "healthy@example.com",
+        smtp_password: "secret-password-never-log",
+        imap_host: "imap.healthy.example.com",
+        imap_port: 993,
+      });
+
+      // Seed a previous IMAP error on the healthy account to confirm recovery clears it
+      await db.email_accounts.update({
+        where: { id: healthyAcc.id },
+        data: { last_error: "IMAP poll error (ECONNRESET) at 2026-11-30T00:00:00.000Z: Old reset" },
+      });
+
+      const closeSpies: Record<string, ReturnType<typeof vi.fn>> = {};
+      const logoutSpies: Record<string, ReturnType<typeof vi.fn>> = {};
+      const now = new Date("2026-12-01T16:45:00.000Z");
+
+      const result = await pollInboxesForReplies({
+        perAccountTimeoutMs: 60,
+        concurrency: 2,
+        now,
+        createClient: ({ accountId }) => {
+          const emitter = new EventEmitter() as any;
+          const closeSpy = vi.fn();
+          const logoutSpy = vi.fn(async () => {});
+          closeSpies[accountId] = closeSpy;
+          logoutSpies[accountId] = logoutSpy;
+
+          emitter.close = closeSpy;
+          emitter.logout = logoutSpy;
+
+          if (accountId === errorAcc.id) {
+            emitter.connect = vi.fn(async () => {
+              const sockErr = Object.assign(new Error("Socket timeout"), { code: "ETIMEDOUT" });
+              // Emit 'error' just like ImapFlow's TLSSocket would; without listener Node crashes
+              emitter.emit("error", sockErr);
+              throw sockErr;
+            });
+          } else if (accountId === hangAcc.id) {
+            emitter.connect = vi.fn(() => new Promise(() => {}));
+            // Simulate logout also hanging so close() must be used
+            const hangingLogout = vi.fn(() => new Promise(() => {}));
+            logoutSpies[accountId] = hangingLogout;
+            emitter.logout = hangingLogout;
+          } else {
+            emitter.connect = vi.fn(async () => {});
+            emitter.getMailboxLock = vi.fn(async () => ({ release: vi.fn() }));
+            emitter.status = vi.fn(async () => ({ messages: 0 }));
+          }
+
+          return emitter;
+        },
+      });
+
+      expect(result.checked).toBeGreaterThanOrEqual(3);
+
+      // Healthy account polled and prior IMAP error cleared
+      const healthyAfter = await db.email_accounts.findUnique({ where: { id: healthyAcc.id } });
+      expect(healthyAfter?.last_polled_at).toBeTruthy();
+      expect(healthyAfter?.last_error).toBeNull();
+      expect(logoutSpies[healthyAcc.id]).toHaveBeenCalled();
+
+      // Error-emitting account did not crash, recorded ETIMEOUT + timestamp, kept active for SMTP, closed socket
+      const errorAfter = await db.email_accounts.findUnique({ where: { id: errorAcc.id } });
+      expect(errorAfter?.status).toBe("active");
+      expect(errorAfter?.last_error).toContain("IMAP poll error (ETIMEDOUT)");
+      expect(errorAfter?.last_error).toContain("2026-12-01T16:45:00.000Z");
+      expect(errorAfter?.last_error).not.toContain("secret-password-never-log");
+      expect(closeSpies[errorAcc.id]).toHaveBeenCalled();
+
+      // Hanging account timed out quickly, forced close() without blocking on hanging logout()
+      const hangAfter = await db.email_accounts.findUnique({ where: { id: hangAcc.id } });
+      expect(hangAfter?.last_error).toContain("IMAP poll error");
+      expect(hangAfter?.last_error).toContain("timeout");
+      expect(closeSpies[hangAcc.id]).toHaveBeenCalled();
+      expect(logoutSpies[hangAcc.id]).not.toHaveBeenCalled();
+
+      // Surfaces on Email Accounts UI as a reply detection problem
+      const replyCheck = accountHasWorkingReplyDetection(errorAfter!);
+      expect(replyCheck.capable).toBe(false);
+      expect(replyCheck.reason).toContain("IMAP poll error (ETIMEDOUT)");
+
+      const uiCap = getReplyCapabilityInfo({
+        id: errorAfter!.id,
+        status: errorAfter!.status,
+        imap_host: errorAfter!.imap_host,
+        has_imap_password: true,
+        has_reply_detection: replyCheck.capable,
+        reply_detection_reason: replyCheck.reason,
+      });
+      expect(uiCap.capable).toBe(false);
+      expect(uiCap.badgeLabel).toBe("Reply detection problem (IMAP error)");
+      expect(uiCap.tooltipContent).toContain("ETIMEDOUT");
     });
   });
 });

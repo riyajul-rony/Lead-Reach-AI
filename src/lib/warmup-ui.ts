@@ -74,12 +74,29 @@ export function getReplyCapabilityInfo(acc: WarmupUiAccountLike): {
     };
   }
 
+  const hasImapConfigured = Boolean(acc.imap_host && acc.has_imap_password);
+  const reason = acc.reply_detection_reason || "";
+  const isPollOrAuthIssue =
+    hasImapConfigured ||
+    /^imap\b|imap.*(failed|authorization|authentication|error|poll)|account status/i.test(reason);
+
+  if (isPollOrAuthIssue) {
+    return {
+      capable: false,
+      badgeLabel: "Reply detection problem (IMAP error)",
+      tooltipTitle: "Reply Detection Problem",
+      tooltipContent:
+        reason ||
+        "IMAP reply polling encountered an error on this inbox. Verify your IMAP host, port, and credentials.",
+    };
+  }
+
   return {
     capable: false,
     badgeLabel: "Reply detection unavailable (IMAP not configured)",
     tooltipTitle: "IMAP Required for Replies",
     tooltipContent:
-      acc.reply_detection_reason ||
+      reason ||
       "Warm-up replies and stop-on-reply need IMAP on this inbox. Connect via App Password + IMAP or link an IMAP reply inbox.",
   };
 }
