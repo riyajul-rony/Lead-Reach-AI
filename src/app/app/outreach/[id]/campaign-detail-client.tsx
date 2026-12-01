@@ -46,6 +46,11 @@ export interface CampaignDetail {
   recipients: any[];
   steps?: any[];
   variantStats?: any[];
+  waitingStatus?: {
+    waitingSummary: string | null;
+    reasonCode?: string;
+    nextResumeLabel?: string;
+  } | null;
 }
 
 export function CampaignDetailClient({
@@ -233,6 +238,13 @@ export function CampaignDetailClient({
           <button onClick={() => setRetryNotice(null)} className="text-muted hover:text-fg font-bold">
             ×
           </button>
+        </div>
+      )}
+
+      {isRunning && data.waitingStatus?.waitingSummary && (
+        <div className="px-3.5 py-2.5 text-xs rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300 flex items-center gap-2">
+          <Clock size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
+          <span className="font-medium">{data.waitingStatus.waitingSummary}</span>
         </div>
       )}
 

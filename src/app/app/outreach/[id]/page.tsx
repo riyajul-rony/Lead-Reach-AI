@@ -2,6 +2,7 @@ import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { db } from "@/server/db";
 import { requireUser } from "@/server/auth/guards";
+import { computeCampaignWaitingSummary } from "@/server/email/dispatch-diagnostics";
 import { CampaignDetailClient, CampaignDetail } from "./campaign-detail-client";
 
 export const metadata = {
@@ -62,7 +63,9 @@ export default async function OutreachCampaignDetailPage({
   const bounced = recipientsRaw.filter((r: any) => r.status === "bounced").length;
   const unsubscribed = recipientsRaw.filter((r: any) => r.status === "unsubscribed").length;
   const failed = recipientsRaw.filter((r: any) => r.status === "failed").length;
-  const queued = recipientsRaw.filter((r: any) => r.status === "queued" || r.status === "sending").length;
+  const queuedOnly = recipientsRaw.filter((r: any) => r.status === "queued").length;
+  const sendingOnly = recipientsRaw.filter((r: any) => r.status === "sending").length;
+  const queued = queuedOnly + sendingOnly;
   const opened = recipientsRaw.filter((r: any) => (r.open_count || 0) > 0).length;
   const clicked = recipientsRaw.filter((r: any) => (r.click_count || 0) > 0).length;
 
@@ -70,6 +73,12 @@ export default async function OutreachCampaignDetailPage({
   const bounceRate = sent > 0 ? ((bounced / sent) * 100).toFixed(1) : "0.0";
   const openRate = sent > 0 ? ((opened / sent) * 100).toFixed(1) : "0.0";
   const clickRate = sent > 0 ? ((clicked / sent) * 100).toFixed(1) : "0.0";
+
+  const waitingStatus = await computeCampaignWaitingSummary({
+    campaign,
+    queuedCount: queuedOnly,
+    sendingCount: sendingOnly,
+  }).catch(() => ({ waitingSummary: null }));
 
   const initialData: CampaignDetail = {
     campaign,
@@ -91,6 +100,7 @@ export default async function OutreachCampaignDetailPage({
     senderAccounts: accountsRaw,
     recipients: recipientsRaw,
     steps: stepsRaw || [],
+    waitingStatus,
   };
 
   return (

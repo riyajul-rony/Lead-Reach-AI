@@ -5,6 +5,7 @@ import { assertLimit } from "@/server/billing/limits";
 import { saveCampaignSequence } from "@/server/email/sequence-service";
 import { queueEmailDispatch } from "@/server/queues";
 import { accountHasWorkingReplyDetection, sanitizeAccount } from "@/server/email/account-service";
+import { computeCampaignWaitingSummary } from "@/server/email/dispatch-diagnostics";
 import { assertWorkspaceLegalAcknowledgement } from "@/server/legal/acknowledgement";
 import { assertUserWorkspaceSendingActive } from "@/server/workspace/sending-control";
 import { assertTrialActive } from "@/server/billing/trial";
@@ -391,6 +392,7 @@ export async function getCampaignDetails(userId: string, campaignId: string) {
   // Compute status metrics
   const total = await db.campaign_recipients.count({ where: { campaign_id: campaignId } });
   const queued = await db.campaign_recipients.count({ where: { campaign_id: campaignId, status: "queued" } });
+  const sending = await db.campaign_recipients.count({ where: { campaign_id: campaignId, status: "sending" } });
   const sent = await db.campaign_recipients.count({ where: { campaign_id: campaignId, status: "sent" } });
   const replied = await db.campaign_recipients.count({ where: { campaign_id: campaignId, status: "replied" } });
   const bounced = await db.campaign_recipients.count({ where: { campaign_id: campaignId, status: "bounced" } });
@@ -398,6 +400,12 @@ export async function getCampaignDetails(userId: string, campaignId: string) {
   const failed = await db.campaign_recipients.count({ where: { campaign_id: campaignId, status: "failed" } });
   const opened = await db.campaign_recipients.count({ where: { campaign_id: campaignId, open_count: { gt: 0 } } });
   const clicked = await db.campaign_recipients.count({ where: { campaign_id: campaignId, click_count: { gt: 0 } } });
+
+  const waitingStatus = await computeCampaignWaitingSummary({
+    campaign,
+    queuedCount: queued,
+    sendingCount: sending,
+  }).catch(() => ({ waitingSummary: null }));
 
   // Load sender accounts (strictly scoped and sanitized to strip encrypted credentials)
   const senderAccountIds: string[] = campaign.source_ref?.sender_account_ids || [];
@@ -443,6 +451,7 @@ export async function getCampaignDetails(userId: string, campaignId: string) {
     recipients,
     steps,
     variantStats,
+    waitingStatus,
   };
 }
 

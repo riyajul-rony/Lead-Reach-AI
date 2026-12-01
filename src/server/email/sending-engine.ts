@@ -50,6 +50,15 @@ import {
   resolveEffectiveSendingTimezone,
   type SendingWindowOptions,
 } from "@/server/email/timezone";
+import {
+  getUnverifiedUserIdsSet,
+  incrementSkipReason,
+  loadCampaignCandidateAccounts,
+  resolveRecipientAccountDiagnostic,
+  type AccountEvaluationCache,
+  type DispatchSkipReason,
+  type SkipReasonCounts,
+} from "@/server/email/dispatch-diagnostics";
 
 export {
   getLocalTimeParts,
@@ -1006,27 +1015,84 @@ export async function recoverStuckSendingRecipients(
   }
 }
 
+function classifySendResultSkipReason(result: any): DispatchSkipReason {
+  const reasonText = String(result?.reason || result?.error || "").toLowerCase();
+  if (result?.workspacePaused) return "workspace_paused";
+  if (result?.trialExpired) return "trial_expired";
+  if (result?.rateLimited || reasonText.includes("rate limit")) return "account_rate_limited";
+  if (
+    result?.pausedDeliverability ||
+    reasonText.includes("no active sender") ||
+    reasonText.includes("not active") ||
+    reasonText.includes("deliverability")
+  ) {
+    return "inbox_inactive_or_unhealthy";
+  }
+  if (
+    reasonText.includes("already claimed") ||
+    reasonText.includes("already sent") ||
+    reasonText.includes("suppressed") ||
+    reasonText.includes("only 'queued'")
+  ) {
+    return "already_claimed_or_sent";
+  }
+  return "no_inbox_capacity";
+}
+
 /**
  * Periodic dispatch loop: Finds running campaigns, validates sending window,
  * applies randomized jitter, and schedules emails through BullMQ.
  */
 export async function dispatchRunningCampaigns(
   now: Date = new Date()
-): Promise<{ dispatched: number; throttled: number; scheduled: number }> {
+): Promise<{
+  dispatched: number;
+  throttled: number;
+  scheduled: number;
+  skipReasons: SkipReasonCounts;
+  blockedCampaignIds: string[];
+}> {
   const runningCampaigns = await db.outreach_campaigns.findMany({
     where: { status: "running" },
   });
   const pausedUsers = await getPausedUserIdsSet();
   const trialExpiredUsers = await getTrialExpiredUserIdsSet(now);
+  const unverifiedUsers = await getUnverifiedUserIdsSet(
+    runningCampaigns.map((c: any) => c.user_id)
+  );
 
   let totalDispatched = 0;
   let totalThrottled = 0;
   let totalScheduled = 0;
+  let totalQueuedSeen = 0;
+  const skipReasons: SkipReasonCounts = {};
+  const blockedCampaignIds = new Set<string>();
+  const accountEvalCache: AccountEvaluationCache = new Map();
 
   for (const campaign of runningCampaigns) {
     try {
-      if (pausedUsers.has(campaign.user_id) || trialExpiredUsers.has(campaign.user_id)) {
-        continue; // Paused workspace or expired trial: preserve queued leads without dispatching
+      const isPaused = pausedUsers.has(campaign.user_id);
+      const isTrialExpired = trialExpiredUsers.has(campaign.user_id);
+      const isUnverified = unverifiedUsers.has(campaign.user_id);
+
+      if (isPaused || isTrialExpired || isUnverified) {
+        const queuedCount = await db.campaign_recipients.count({
+          where: { campaign_id: campaign.id, status: "queued" },
+        });
+        if (queuedCount > 0) {
+          totalQueuedSeen += queuedCount;
+          incrementSkipReason(
+            skipReasons,
+            isPaused
+              ? "workspace_paused"
+              : isTrialExpired
+                ? "trial_expired"
+                : "email_not_verified",
+            queuedCount
+          );
+          blockedCampaignIds.add(campaign.id);
+        }
+        continue; // Paused workspace, expired trial, or unverified email: preserve queued leads
       }
       // 0. Recover any recipients stuck in 'sending' after a worker crash (marks needs_review, never auto-resends)
       await recoverStuckSendingRecipients(campaign.id, now);
@@ -1070,7 +1136,9 @@ export async function dispatchRunningCampaigns(
         continue;
       }
 
-      // Batch-fetch lead timezones and assigned account metadata (avoids N+1 queries)
+      totalQueuedSeen += queuedRecipients.length;
+
+      // Batch-fetch lead timezones and candidate sender accounts (avoids N+1 queries)
       const leadIds = Array.from(
         new Set(queuedRecipients.map((r: any) => r.lead_id).filter(Boolean))
       ) as string[];
@@ -1087,33 +1155,23 @@ export async function dispatchRunningCampaigns(
         } catch {}
       }
 
-      const accountIds = Array.from(
+      const assignedAccountIds = Array.from(
         new Set(queuedRecipients.map((r: any) => r.assigned_account_id).filter(Boolean))
       ) as string[];
-      const accountMap = new Map<string, any>();
-      if (accountIds.length > 0 && db.email_accounts?.findMany) {
-        try {
-          const accRows = await db.email_accounts.findMany({
-            where: { id: { in: accountIds } },
-            select: {
-              id: true,
-              timezone: true,
-              next_allowed_at: true,
-              min_gap_seconds: true,
-              max_gap_seconds: true,
-              gap_seconds: true,
-            },
-          });
-          for (const a of accRows) {
-            accountMap.set(a.id, a);
-          }
-        } catch {}
-      }
+      const candidateAccounts = await loadCampaignCandidateAccounts(campaign, assignedAccountIds);
+      const accountMap = new Map<string, any>(candidateAccounts.map((a: any) => [a.id, a]));
 
       // 2. Dispatch eligible recipients inside their effective timezone sending window
       // Track cumulative delay strictly per sending account so multiple accounts run independently
       const perAccountNextSlotMs = new Map<string, number>();
       for (const rec of queuedRecipients) {
+        const currentStep = rec.current_step ?? 0;
+        if (currentStep === 0 && (rec.sent_at || rec.last_sent_at || rec.thread_message_id)) {
+          incrementSkipReason(skipReasons, "already_claimed_or_sent");
+          blockedCampaignIds.add(campaign.id);
+          continue;
+        }
+
         const acc = rec.assigned_account_id ? accountMap.get(rec.assigned_account_id) : null;
         const recipientTimezone =
           normalizeIanaTimezone((rec.vars as any)?.timezone) ||
@@ -1133,7 +1191,29 @@ export async function dispatchRunningCampaigns(
         });
 
         if (!inWindow) {
+          incrementSkipReason(
+            skipReasons,
+            recipientTimezone
+              ? "sending_window_closed_lead_tz"
+              : "sending_window_closed_campaign_tz"
+          );
+          blockedCampaignIds.add(campaign.id);
           continue; // Outside recipient/campaign local sending window; resume on next cycle
+        }
+
+        const accountStatus = await resolveRecipientAccountDiagnostic({
+          assignedAccountId: rec.assigned_account_id,
+          candidateAccounts,
+          now,
+          cache: accountEvalCache,
+          allowFallback: !acc || acc.status !== "active",
+        });
+
+        if (!accountStatus.ready) {
+          totalThrottled++;
+          incrementSkipReason(skipReasons, accountStatus.reason || "no_inbox_capacity");
+          blockedCampaignIds.add(campaign.id);
+          continue;
         }
 
         const { minSeconds: accountMinGap, maxSeconds: accountMaxGap } =
@@ -1154,13 +1234,15 @@ export async function dispatchRunningCampaigns(
         perAccountNextSlotMs.set(accountKey, totalDelayMs + jitterSec * 1000);
 
         // Queue in BullMQ if available
-        const enqueued = await queueEmailSend(rec.id, totalDelayMs, rec.current_step ?? 0);
+        const enqueued = await queueEmailSend(rec.id, totalDelayMs, currentStep);
         if (enqueued) {
           totalScheduled++;
         } else {
           // If offline and account cooldown is active, mark throttled
           if (accountCooldownMs > 0) {
             totalThrottled++;
+            incrementSkipReason(skipReasons, "no_inbox_capacity");
+            blockedCampaignIds.add(campaign.id);
             continue;
           }
 
@@ -1168,8 +1250,12 @@ export async function dispatchRunningCampaigns(
           const result = await sendSingleRecipientEmail(rec.id);
           if (result && "success" in result && result.success) {
             totalDispatched++;
-          } else if (result && "throttled" in result && result.throttled) {
-            totalThrottled++;
+          } else {
+            if (result && "throttled" in result && result.throttled) {
+              totalThrottled++;
+            }
+            incrementSkipReason(skipReasons, classifySendResultSkipReason(result));
+            blockedCampaignIds.add(campaign.id);
           }
         }
       }
@@ -1178,5 +1264,23 @@ export async function dispatchRunningCampaigns(
     }
   }
 
-  return { dispatched: totalDispatched, throttled: totalThrottled, scheduled: totalScheduled };
+  if (totalQueuedSeen > 0 && totalDispatched === 0 && totalScheduled === 0) {
+    logger.info(
+      {
+        phase: "initial",
+        queuedRecipients: totalQueuedSeen,
+        campaignIds: Array.from(blockedCampaignIds),
+        skipReasons,
+      },
+      "Email dispatch tick had queued recipients but nothing was dispatched"
+    );
+  }
+
+  return {
+    dispatched: totalDispatched,
+    throttled: totalThrottled,
+    scheduled: totalScheduled,
+    skipReasons,
+    blockedCampaignIds: Array.from(blockedCampaignIds),
+  };
 }

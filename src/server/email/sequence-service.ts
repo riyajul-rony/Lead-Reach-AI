@@ -42,6 +42,15 @@ import {
   normalizeIanaTimezone,
   resolveEffectiveSendingTimezone,
 } from "@/server/email/timezone";
+import {
+  getUnverifiedUserIdsSet,
+  incrementSkipReason,
+  loadCampaignCandidateAccounts,
+  resolveRecipientAccountDiagnostic,
+  type AccountEvaluationCache,
+  type DispatchSkipReason,
+  type SkipReasonCounts,
+} from "@/server/email/dispatch-diagnostics";
 
 const BASE_URL = process.env.NEXTAUTH_URL || process.env.APP_URL || "http://localhost:3000";
 
@@ -704,27 +713,88 @@ export async function sendSingleRecipientFollowup(
   }
 }
 
+function classifyFollowupResultSkipReason(res: any): DispatchSkipReason {
+  const reasonText = String(res?.reason || res?.error || "").toLowerCase();
+  if (res?.rateLimited || reasonText.includes("rate limit")) return "account_rate_limited";
+  if (reasonText.includes("due at")) return "recipient_not_due";
+  if (
+    res?.pausedDeliverability ||
+    reasonText.includes("not active") ||
+    reasonText.includes("no assigned") ||
+    reasonText.includes("reply detection")
+  ) {
+    return "inbox_inactive_or_unhealthy";
+  }
+  if (
+    reasonText.includes("already") ||
+    reasonText.includes("suppressed") ||
+    reasonText.includes("replied")
+  ) {
+    return "already_claimed_or_sent";
+  }
+  return "no_inbox_capacity";
+}
+
 /**
  * Periodic dispatch loop: Finds running campaigns with active steps and dispatches due followups.
  */
 export async function dispatchDueFollowups(
   now: Date = new Date()
-): Promise<{ dispatched: number; throttled: number; skipped: number; scheduled: number }> {
+): Promise<{
+  dispatched: number;
+  throttled: number;
+  skipped: number;
+  scheduled: number;
+  skipReasons: SkipReasonCounts;
+  blockedCampaignIds: string[];
+}> {
   const runningCampaigns = await db.outreach_campaigns.findMany({
     where: { status: "running" },
   });
   const pausedUsers = await getPausedUserIdsSet();
   const trialExpiredUsers = await getTrialExpiredUserIdsSet(now);
+  const unverifiedUsers = await getUnverifiedUserIdsSet(
+    runningCampaigns.map((c: any) => c.user_id)
+  );
 
   let totalDispatched = 0;
   let totalThrottled = 0;
   let totalSkipped = 0;
   let totalScheduled = 0;
+  let totalWaitingSeen = 0;
+  const skipReasons: SkipReasonCounts = {};
+  const blockedCampaignIds = new Set<string>();
+  const accountEvalCache: AccountEvaluationCache = new Map();
 
   for (const campaign of runningCampaigns) {
     try {
-      if (pausedUsers.has(campaign.user_id) || trialExpiredUsers.has(campaign.user_id)) {
-        continue; // Paused workspace or expired trial: hold due followups cleanly
+      const isPaused = pausedUsers.has(campaign.user_id);
+      const isTrialExpired = trialExpiredUsers.has(campaign.user_id);
+      const isUnverified = unverifiedUsers.has(campaign.user_id);
+
+      if (isPaused || isTrialExpired || isUnverified) {
+        const dueCount = await db.campaign_recipients.count({
+          where: {
+            campaign_id: campaign.id,
+            status: "sent",
+            replied_at: null,
+            next_followup_at: { not: null, lte: now },
+          },
+        });
+        if (dueCount > 0) {
+          totalWaitingSeen += dueCount;
+          incrementSkipReason(
+            skipReasons,
+            isPaused
+              ? "workspace_paused"
+              : isTrialExpired
+                ? "trial_expired"
+                : "email_not_verified",
+            dueCount
+          );
+          blockedCampaignIds.add(campaign.id);
+        }
+        continue; // Paused workspace, expired trial, or unverified email: hold due followups cleanly
       }
       const startHour = campaign.send_window?.startHour ?? 0;
       const endHour = campaign.send_window?.endHour ?? 24;
@@ -785,8 +855,24 @@ export async function dispatchDueFollowups(
       });
 
       if (eligibleRecipients.length === 0) {
+        const futureDueCount = await db.campaign_recipients.count({
+          where: {
+            campaign_id: campaign.id,
+            status: "sent",
+            replied_at: null,
+            current_step: { lt: maxStepNo },
+            next_followup_at: { gt: now },
+          },
+        });
+        if (futureDueCount > 0) {
+          totalWaitingSeen += futureDueCount;
+          incrementSkipReason(skipReasons, "recipient_not_due", futureDueCount);
+          blockedCampaignIds.add(campaign.id);
+        }
         continue;
       }
+
+      totalWaitingSeen += eligibleRecipients.length;
 
       // Batch-fetch suppressions so suppressed recipients are excluded and marked unsubscribed
       const candidateEmails = Array.from(
@@ -823,25 +909,8 @@ export async function dispatchDueFollowups(
       const accountIds = Array.from(
         new Set(eligibleRecipients.map((r: any) => r.assigned_account_id).filter(Boolean))
       ) as string[];
-      const accountMap = new Map<string, any>();
-      if (accountIds.length > 0 && db.email_accounts?.findMany) {
-        try {
-          const accRows = await db.email_accounts.findMany({
-            where: { id: { in: accountIds } },
-            select: {
-              id: true,
-              timezone: true,
-              next_allowed_at: true,
-              min_gap_seconds: true,
-              max_gap_seconds: true,
-              gap_seconds: true,
-            } satisfies Prisma.email_accountsSelect,
-          });
-          for (const a of accRows) {
-            accountMap.set(a.id, a);
-          }
-        } catch {}
-      }
+      const candidateAccounts = await loadCampaignCandidateAccounts(campaign, accountIds);
+      const accountMap = new Map<string, any>(candidateAccounts.map((a: any) => [a.id, a]));
 
       const perAccountNextSlotMs = new Map<string, number>();
 
@@ -849,11 +918,15 @@ export async function dispatchDueFollowups(
         const currentStep = rec.current_step || 0;
         const nextStep = steps.find((s) => s.step_no === currentStep + 1);
         if (!nextStep || currentStep >= maxStepNo) {
+          incrementSkipReason(skipReasons, "already_claimed_or_sent");
+          blockedCampaignIds.add(campaign.id);
           continue;
         }
 
         if (rec.replied_at) {
           totalSkipped++;
+          incrementSkipReason(skipReasons, "already_claimed_or_sent");
+          blockedCampaignIds.add(campaign.id);
           continue;
         }
 
@@ -863,6 +936,8 @@ export async function dispatchDueFollowups(
             data: { status: "unsubscribed", next_followup_at: null, error: "Suppression match" },
           }).catch(() => null);
           totalSkipped++;
+          incrementSkipReason(skipReasons, "already_claimed_or_sent");
+          blockedCampaignIds.add(campaign.id);
           continue;
         }
 
@@ -885,6 +960,36 @@ export async function dispatchDueFollowups(
         });
         if (!inWindow) {
           totalSkipped++;
+          incrementSkipReason(
+            skipReasons,
+            recipientTimezone
+              ? "sending_window_closed_lead_tz"
+              : "sending_window_closed_campaign_tz"
+          );
+          blockedCampaignIds.add(campaign.id);
+          continue;
+        }
+
+        const accountStatus = await resolveRecipientAccountDiagnostic({
+          assignedAccountId: rec.assigned_account_id,
+          candidateAccounts,
+          now,
+          cache: accountEvalCache,
+          allowFallback: false,
+          requireReplyDetection: true,
+        });
+
+        if (!accountStatus.ready) {
+          if (accountStatus.reason === "inbox_inactive_or_unhealthy") {
+            totalSkipped++;
+          } else {
+            totalThrottled++;
+          }
+          incrementSkipReason(
+            skipReasons,
+            accountStatus.reason || "inbox_inactive_or_unhealthy"
+          );
+          blockedCampaignIds.add(campaign.id);
           continue;
         }
 
@@ -911,15 +1016,21 @@ export async function dispatchDueFollowups(
         } else {
           if (accountCooldownMs > 0) {
             totalThrottled++;
+            incrementSkipReason(skipReasons, "no_inbox_capacity");
+            blockedCampaignIds.add(campaign.id);
             continue;
           }
           const res = await sendSingleRecipientFollowup(rec.id, now);
           if (res && "success" in res && res.success) {
             totalDispatched++;
-          } else if (res && "throttled" in res && res.throttled) {
-            totalThrottled++;
           } else {
-            totalSkipped++;
+            if (res && "throttled" in res && res.throttled) {
+              totalThrottled++;
+            } else {
+              totalSkipped++;
+            }
+            incrementSkipReason(skipReasons, classifyFollowupResultSkipReason(res));
+            blockedCampaignIds.add(campaign.id);
           }
         }
       }
@@ -928,10 +1039,24 @@ export async function dispatchDueFollowups(
     }
   }
 
+  if (totalWaitingSeen > 0 && totalDispatched === 0 && totalScheduled === 0) {
+    logger.info(
+      {
+        phase: "followup",
+        waitingRecipients: totalWaitingSeen,
+        campaignIds: Array.from(blockedCampaignIds),
+        skipReasons,
+      },
+      "Follow-up dispatch tick had waiting recipients but nothing was dispatched"
+    );
+  }
+
   return {
     dispatched: totalDispatched,
     throttled: totalThrottled,
     skipped: totalSkipped,
     scheduled: totalScheduled,
+    skipReasons,
+    blockedCampaignIds: Array.from(blockedCampaignIds),
   };
 }
