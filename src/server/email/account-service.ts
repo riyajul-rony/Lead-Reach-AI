@@ -1,8 +1,13 @@
 import nodemailer from "nodemailer";
-import { ImapFlow } from "imapflow";
 import { db } from "@/server/db";
 import { encrypt, decrypt } from "@/server/crypto";
 import { logger } from "@/server/logger";
+import {
+  createSafeImapClient,
+  extractImapErrorDetails,
+  runWithTimeout,
+  safeCloseImapClient,
+} from "@/server/email/imap-client";
 import { checkDomainDnsHealth } from "@/server/email/dns-checker";
 import { normalizeAccountPlanType } from "@/server/email/adaptive-limit-config";
 import { runAccountProfileDetection } from "@/server/email/account-profile-detector";
@@ -402,35 +407,50 @@ export async function testImapConnection(
 
   const secure = config.security === "ssl" || Number(config.port) === 993;
 
-  const client = new ImapFlow({
-    host: config.host.trim(),
-    port: Number(config.port),
+  const { client, getLastError } = createSafeImapClient({
+    host: config.host,
+    port: Number(config.port) || 993,
     secure,
-    auth: {
-      user: config.username.trim(),
-      pass: config.password,
-    },
-    logger: false,
+    user: config.username,
+    pass: config.password,
     connectionTimeout: 7000,
     greetingTimeout: 5000,
+    socketTimeout: 12_000,
     tls: {
       rejectUnauthorized: false,
     },
   });
 
+  let timedOutOrSocketErrored = false;
+
   try {
-    await client.connect();
-    const lock = await client.getMailboxLock("INBOX");
-    lock.release();
-    await client.logout();
+    await runWithTimeout(
+      (async () => {
+        await client.connect();
+        const lock = await client.getMailboxLock("INBOX");
+        try {
+          lock.release();
+        } catch {}
+      })(),
+      15_000,
+      "IMAP connection test timeout"
+    );
     return { ok: true, message: "IMAP connection & INBOX access successful!" };
   } catch (err: any) {
-    try {
-      await client.logout();
-    } catch {}
+    const errDetails = extractImapErrorDetails(err);
+    if (/timeout/i.test(errDetails.message) || errDetails.code === "ETIMEDOUT") {
+      timedOutOrSocketErrored = true;
+    }
     const friendlyError = formatImapError(err, config.host);
-    logger.warn({ host: config.host, port: config.port, err: friendlyError }, "IMAP verify failed");
+    logger.warn(
+      { host: config.host, port: config.port, code: errDetails.code, err: friendlyError },
+      "IMAP verify failed"
+    );
     return { ok: false, error: friendlyError };
+  } finally {
+    await safeCloseImapClient(client, {
+      forceClose: timedOutOrSocketErrored || Boolean(getLastError()),
+    });
   }
 }
 

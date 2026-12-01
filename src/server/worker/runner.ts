@@ -49,3 +49,27 @@ const shutdown = async (signal: string) => {
 
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
+
+process.on("unhandledRejection", (reason) => {
+  logger.error(
+    {
+      err:
+        reason instanceof Error
+          ? { message: reason.message, stack: reason.stack, name: reason.name, code: (reason as any).code }
+          : reason,
+      event: "unhandledRejection",
+    },
+    "Worker caught unhandled promise rejection"
+  );
+});
+
+process.on("uncaughtException", (err) => {
+  logger.error(
+    {
+      err: { message: err.message, stack: err.stack, name: err.name, code: (err as any).code },
+      event: "uncaughtException",
+    },
+    "Worker encountered uncaught exception; exiting for supervisor restart"
+  );
+  process.exit(1);
+});

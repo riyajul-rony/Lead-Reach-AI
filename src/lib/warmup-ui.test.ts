@@ -83,5 +83,17 @@ describe("warmup-ui helpers", () => {
     expect(missingImap.capable).toBe(false);
     expect(missingImap.badgeLabel).toBe("Reply detection unavailable (IMAP not configured)");
     expect(missingImap.tooltipContent).toContain("Warm-up replies and stop-on-reply need IMAP");
+
+    const imapProblem = getReplyCapabilityInfo({
+      id: "3",
+      status: "active",
+      imap_host: "imap.gmail.com",
+      has_imap_password: true,
+      has_reply_detection: false,
+      reply_detection_reason: "IMAP poll error (ETIMEDOUT) at 2026-12-01T16:45:00.000Z: Socket timeout",
+    });
+    expect(imapProblem.capable).toBe(false);
+    expect(imapProblem.badgeLabel).toBe("Reply detection problem (IMAP error)");
+    expect(imapProblem.tooltipContent).toContain("ETIMEDOUT");
   });
 });

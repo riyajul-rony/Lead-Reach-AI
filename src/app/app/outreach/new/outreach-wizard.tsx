@@ -46,6 +46,10 @@ import { analyzeDeliverability } from "@/server/email/deliverability-checker";
 import { InfoTooltip } from "@/components/outreach/info-tooltip";
 import { renderEmailTemplate } from "@/server/email/template-renderer";
 import { formatFromHeader, resolveSenderFirstName } from "@/server/email/sender-identity";
+import {
+  formatSendingScheduleSummary,
+  SENDING_WINDOW_DAY_OPTIONS,
+} from "@/lib/sending-window";
 
 interface EmailAccountItem {
   id: string;
@@ -1034,16 +1038,29 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
               </div>
             </div>
 
-            {/* Collapsible Advanced Settings */}
-            <div className="pt-2">
-              <button
-                type="button"
-                onClick={() => setIsAdvancedOpen(!isAdvancedOpen)}
-                className="flex items-center gap-1.5 text-xs font-semibold text-muted hover:text-fg transition-colors"
-              >
-                <span>Advanced sending schedule &amp; compliance settings</span>
-                {isAdvancedOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-              </button>
+            {/* Sending Schedule Summary + Collapsible Advanced Settings */}
+            <div className="pt-2 space-y-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-border bg-bgSubtle px-3 py-2 text-xs">
+                <div className="flex items-center gap-2 text-fg">
+                  <Clock size={14} className="text-primary shrink-0" />
+                  <span>
+                    Sending window:{" "}
+                    <strong>
+                      {formatSendingScheduleSummary({ timezone, startHour, endHour, daysOfWeek })}
+                    </strong>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsAdvancedOpen(!isAdvancedOpen)}
+                  className="flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline transition-colors cursor-pointer shrink-0"
+                >
+                  <span>
+                    {isAdvancedOpen ? "Hide schedule & compliance" : "Edit schedule & compliance"}
+                  </span>
+                  {isAdvancedOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                </button>
+              </div>
 
               {isAdvancedOpen && (
                 <div className="mt-3 p-4 rounded-xl border border-border bg-bgSubtle space-y-4">
@@ -1053,7 +1070,7 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                         <label className="text-xs font-medium text-fg">Timezone</label>
                         <InfoTooltip
                           title="Local Timezone Matching"
-                          content="Sends emails according to your prospect's local timezone so messages arrive at the top of their inbox during active work hours."
+                          content="Sends emails according to your prospect's local timezone when available, or this campaign timezone."
                         />
                       </div>
                       <input
@@ -1066,11 +1083,11 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                     <div>
                       <div className="flex items-center gap-1.5 mb-1">
                         <label className="text-xs font-medium text-fg">
-                          Sending Window (Hours)
+                          Sending Window (24h local hours)
                         </label>
                         <InfoTooltip
                           title="Business Hours Window"
-                          content="Emails will only be dispatched between these hours (e.g. 9 AM - 6 PM) to mimic genuine human work schedules."
+                          content="Emails will only be dispatched between these local hours (e.g. 9 to 18 = 09:00–18:00) on active sending days."
                         />
                       </div>
                       <div className="flex items-center gap-2 text-xs">
@@ -1085,13 +1102,48 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                         <span>to</span>
                         <input
                           type="number"
-                          min={0}
-                          max={23}
+                          min={1}
+                          max={24}
                           value={endHour}
                           onChange={(e) => setEndHour(Number(e.target.value))}
                           className="w-16 px-2 py-1.5 rounded-lg border border-border bg-surface text-fg text-center"
                         />
+                        <span className="text-[11px] text-muted">
+                          ({String(startHour).padStart(2, "0")}:00–{String(endHour).padStart(2, "0")}:00)
+                        </span>
                       </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center gap-1.5 mb-1.5">
+                      <label className="text-xs font-medium text-fg">Sending Days</label>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {SENDING_WINDOW_DAY_OPTIONS.map((day) => {
+                        const active = daysOfWeek.includes(day.value);
+                        return (
+                          <button
+                            key={day.value}
+                            type="button"
+                            onClick={() => {
+                              setDaysOfWeek((prev) => {
+                                if (prev.includes(day.value)) {
+                                  return prev.length > 1 ? prev.filter((d) => d !== day.value) : prev;
+                                }
+                                return [...prev, day.value].sort((a, b) => a - b);
+                              });
+                            }}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                              active
+                                ? "bg-primary/15 border-primary text-primary"
+                                : "bg-surface border-border text-muted hover:text-fg"
+                            }`}
+                          >
+                            {day.label}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -2090,14 +2142,19 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                   </div>
                 </div>
 
-                {/* Safety Protections Banner */}
+                {/* Schedule & Safety Protections Banner */}
                 <div className="p-3 rounded-lg border border-emerald-500/20 bg-emerald-500/5 text-xs text-emerald-800 dark:text-emerald-300 space-y-1">
                   <div className="font-semibold flex items-center gap-1.5">
                     <ShieldCheck size={14} className="text-emerald-500" />
-                    <span>Lead Reach AI Safety Protections Active</span>
+                    <span>Sending Schedule &amp; Safety Protections</span>
                   </div>
                   <p className="text-[11px] text-muted">
-                    • 25/hr maximum account rate limit hard cap enforced.
+                    • Sending window:{" "}
+                    <strong className="text-fg">
+                      {formatSendingScheduleSummary({ timezone, startHour, endHour, daysOfWeek })}
+                    </strong>{" "}
+                    (emails queued outside these hours wait until the window opens).
+                    <br />• 25/hr maximum account rate limit hard cap enforced.
                     <br />• Human-like random intervals between 3 to 7 minutes per sender inbox.
                     <br />• IMAP Stop-On-Reply protection automatically halts followups when a prospect responds.
                   </p>

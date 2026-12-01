@@ -1,8 +1,15 @@
-import { ImapFlow } from "imapflow";
+import type { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
 import { db } from "@/server/db";
 import { logger } from "@/server/logger";
 import { getDecryptedAccountCredentials, isImapErrorMessage } from "@/server/email/account-service";
+import {
+  attachImapErrorListener,
+  createSafeImapClient,
+  extractImapErrorDetails,
+  runWithTimeout,
+  safeCloseImapClient,
+} from "@/server/email/imap-client";
 import { classifyReplyIntent } from "@/server/ai/reply-classifier";
 import { detectDeterministicOptOut } from "@/server/email/opt-out-detector";
 import { handleIncomingWarmupEmail, isWarmupMessageHeaders } from "@/server/email/warmup-pool-service";
@@ -13,6 +20,20 @@ export interface PollResult {
   repliesFound: number;
   bouncesFound: number;
   autoRepliesFound: number;
+}
+
+export interface PollInboxesOptions {
+  perAccountTimeoutMs?: number;
+  concurrency?: number;
+  now?: Date;
+  createClient?: (config: {
+    accountId: string;
+    host: string;
+    port: number;
+    secure: boolean;
+    user: string;
+    pass: string;
+  }) => ImapFlow | any;
 }
 
 /**
@@ -173,315 +194,431 @@ export async function recordHumanReplyAndClassify(input: {
 }
 
 /**
- * Polls active IMAP inboxes for replies, bounces, and auto-responders.
- * Immediately stops followup sequence when a genuine reply is detected.
- * Optimized for VPS with short timeouts and fast socket cleanup.
+ * Polls a single IMAP inbox with strict per-account timeout, error listener, and cleanup.
  */
-export async function pollInboxesForReplies(): Promise<PollResult> {
+async function pollSingleInboxAccount(
+  account: any,
+  options: {
+    perAccountTimeoutMs: number;
+    now: Date;
+    createClient?: PollInboxesOptions["createClient"];
+  }
+): Promise<PollResult> {
+  if (!account.imap_host) {
+    return { checked: 0, repliesFound: 0, bouncesFound: 0, autoRepliesFound: 0 };
+  }
+
+  let repliesFound = 0;
+  let bouncesFound = 0;
+  let autoRepliesFound = 0;
+  let client: any = null;
+  let getLastError: () => { message: string; code?: string } | null = () => null;
+  let timedOutOrSocketErrored = false;
+  let hostForLog = String(account.imap_host);
+
+  try {
+    const creds = await getDecryptedAccountCredentials(account.id);
+    if (!creds || !creds.imap_host) {
+      return { checked: 1, repliesFound: 0, bouncesFound: 0, autoRepliesFound: 0 };
+    }
+
+    hostForLog = String(creds.imap_host);
+    const port = creds.imap_port || 993;
+    const secure = creds.imap_security === "ssl" || port === 993;
+    const user = creds.imap_username || account.from_email;
+    const pass = creds.imap_password;
+
+    if (options.createClient) {
+      client = options.createClient({
+        accountId: account.id,
+        host: creds.imap_host,
+        port,
+        secure,
+        user,
+        pass,
+      });
+      getLastError = attachImapErrorListener(client, {
+        accountId: account.id,
+        host: hostForLog,
+        onError: () => {
+          timedOutOrSocketErrored = true;
+        },
+      });
+    } else {
+      const safe = createSafeImapClient({
+        accountId: account.id,
+        host: creds.imap_host,
+        port,
+        secure,
+        user,
+        pass,
+        connectionTimeout: 10_000,
+        greetingTimeout: 7_000,
+        socketTimeout: 30_000,
+        onClientError: () => {
+          timedOutOrSocketErrored = true;
+        },
+      });
+      client = safe.client;
+      getLastError = safe.getLastError;
+    }
+
+    await runWithTimeout(
+      (async () => {
+        await client.connect();
+
+        const lock = await client.getMailboxLock("INBOX");
+
+        // Monitored sender accounts: this inbox + any inboxes forwarding replies here
+        let monitoredAccountIds: string[] = [account.id];
+        try {
+          const forwarding = await db.email_accounts.findMany({
+            where: {
+              user_id: account.user_id,
+              OR: [
+                { reply_inbox_account_id: account.id },
+                { reply_to: account.from_email },
+              ],
+            },
+            select: { id: true },
+          });
+          if (forwarding && forwarding.length > 0) {
+            monitoredAccountIds = [account.id, ...forwarding.map((f: any) => f.id)];
+          }
+        } catch {}
+
+        try {
+          // Fetch last 25 messages
+          const status = await client.status("INBOX", { messages: true });
+          const totalMsgs = status && typeof status === "object" && status.messages ? status.messages : 0;
+          if (totalMsgs > 0) {
+            const fetchRange = `${Math.max(1, totalMsgs - 24)}:*`;
+
+            for await (const message of client.fetch(fetchRange, { envelope: true, source: true, uid: true })) {
+              try {
+                const envelope = message.envelope;
+                if (!envelope || !message.source) continue;
+
+                const fromAddress = envelope.from?.[0]?.address?.toLowerCase().trim() || "";
+                const inReplyTo = (envelope.inReplyTo || "").trim();
+                const subject = envelope.subject || "";
+
+                if (!fromAddress) continue;
+
+                // 0. Intercept Self Warm-up Pool messages BEFORE bounce or campaign lead matching
+                const sourcePeek = Buffer.isBuffer(message.source)
+                  ? message.source.subarray(0, 8192).toString("utf8").toLowerCase()
+                  : String(message.source).slice(0, 8192).toLowerCase();
+                if (sourcePeek.includes("x-leadreachai-warmup")) {
+                  const warmupParsed = await (simpleParser as any)(message.source);
+                  if (isWarmupMessageHeaders(warmupParsed.headers)) {
+                    const rawRefs = warmupParsed.headers?.get("references");
+                    const refIds: string[] = [];
+                    if (typeof rawRefs === "string") {
+                      const m = rawRefs.match(/<[^>]+>/g);
+                      if (m) refIds.push(...m);
+                    } else if (Array.isArray(rawRefs)) {
+                      for (const item of rawRefs) {
+                        const m = typeof item === "string" ? item.match(/<[^>]+>/g) : null;
+                        if (m) refIds.push(...m);
+                      }
+                    }
+
+                    await handleIncomingWarmupEmail({
+                      receivingAccount: account,
+                      fromAddress,
+                      messageId: envelope.messageId || "",
+                      inReplyTo,
+                      references: refIds,
+                      subject,
+                      headers: warmupParsed.headers,
+                    });
+
+                    try {
+                      if (message.uid) {
+                        await client.messageFlagsAdd(String(message.uid), ["\\Seen"], { uid: true });
+                      }
+                    } catch {}
+                    continue;
+                  }
+                }
+
+                // 1. Check for Bounce (mailer-daemon / postmaster)
+                if (isBounceMessage(fromAddress, subject)) {
+                  const parsed = await (simpleParser as any)(message.source);
+                  const bounceBody = parsed.text || "";
+                  const emailMatch = bounceBody.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+                  if (emailMatch) {
+                    const bouncedEmail = emailMatch[0].toLowerCase();
+                    const rec = await db.campaign_recipients.findFirst({
+                      where: {
+                        email: bouncedEmail,
+                        assigned_account_id: { in: monitoredAccountIds },
+                      },
+                      orderBy: { last_sent_at: "desc" },
+                    });
+                    if (rec && rec.status !== "bounced") {
+                      await recordHardBounceAndSuppress({
+                        userId: rec.user_id,
+                        accountId: rec.assigned_account_id || account.id,
+                        recipientId: rec.id,
+                        campaignId: rec.campaign_id,
+                        email: bouncedEmail,
+                        reason: "Delivery failed / bounced",
+                      });
+                      bouncesFound++;
+                    }
+                  }
+                  continue;
+                }
+
+                // 2. Parse body to inspect for Auto-Reply / Out of Office
+                const parsed = await (simpleParser as any)(message.source);
+                const bodyText = parsed.text || "";
+
+                // 3. Match against campaign recipients:
+                // Priority 1: exact Message-ID (In-Reply-To / References) across this user's campaigns
+                let matchingRecipient: any = null;
+                const refCandidates: string[] = [];
+                if (inReplyTo) {
+                  refCandidates.push(inReplyTo);
+                }
+                const headerRefs = parsed.headers?.get("references");
+                if (typeof headerRefs === "string") {
+                  const matches = headerRefs.match(/<[^>]+>/g);
+                  if (matches) {
+                    refCandidates.push(...matches);
+                  }
+                } else if (Array.isArray(headerRefs)) {
+                  for (const r of headerRefs) {
+                    if (typeof r === "string") {
+                      const matches = r.match(/<[^>]+>/g);
+                      if (matches) refCandidates.push(...matches);
+                    }
+                  }
+                }
+
+                if (refCandidates.length > 0) {
+                  matchingRecipient = await db.campaign_recipients.findFirst({
+                    where: {
+                      thread_message_id: { in: refCandidates },
+                      user_id: account.user_id,
+                    },
+                  });
+                }
+
+                // Priority 2: fromAddress belonging to monitored senders
+                if (!matchingRecipient) {
+                  matchingRecipient = await db.campaign_recipients.findFirst({
+                    where: {
+                      email: fromAddress,
+                      assigned_account_id: { in: monitoredAccountIds },
+                    },
+                    orderBy: { last_sent_at: "desc" },
+                  });
+                }
+
+                // Priority 3: subject match on recent dispatches
+                if (!matchingRecipient && subject) {
+                  const cleanSubj = subject.replace(/^(re|fwd|fw):\s*/i, "").trim().toLowerCase();
+                  if (cleanSubj.length > 3) {
+                    const candidates = await db.campaign_recipients.findMany({
+                      where: {
+                        email: fromAddress,
+                        user_id: account.user_id,
+                      },
+                      orderBy: { last_sent_at: "desc" },
+                      take: 5,
+                    });
+                    matchingRecipient =
+                      candidates.find((c: any) => {
+                        const gen = (c.generated_subject || "").toLowerCase().trim();
+                        return gen && (gen.includes(cleanSubj) || cleanSubj.includes(gen));
+                      }) || candidates[0];
+                  }
+                }
+
+                if (matchingRecipient) {
+                  // Check if this is an automated Out of Office reply
+                  if (isAutoReplyMessage(subject, bodyText)) {
+                    await db.email_messages.create({
+                      data: {
+                        user_id: matchingRecipient.user_id,
+                        recipient_id: matchingRecipient.id,
+                        email_account_id: account.id,
+                        direction: "in",
+                        kind: "auto_reply",
+                        message_id: envelope.messageId || `autoreply_${Date.now()}`,
+                        in_reply_to: inReplyTo || null,
+                        subject,
+                        snippet: bodyText.slice(0, 150),
+                        status: "received",
+                        reply_category: "out_of_office",
+                        reply_category_source: "rule",
+                        sent_at: envelope.date || new Date(),
+                      },
+                    });
+                    autoRepliesFound++;
+                    logger.info(
+                      { email: fromAddress, campaignId: matchingRecipient.campaign_id },
+                      "Detected out-of-office auto-reply, followups maintained"
+                    );
+                    continue;
+                  }
+
+                  // 4. Genuine human reply: STOP-ON-REPLY GUARANTEE + safe AI classification
+                  if (matchingRecipient.status !== "replied") {
+                    const handled = await recordHumanReplyAndClassify({
+                      recipient: matchingRecipient,
+                      accountId: account.id,
+                      messageId: envelope.messageId || `reply_${Date.now()}`,
+                      inReplyTo,
+                      subject,
+                      bodyText,
+                      sentAt: envelope.date || new Date(),
+                    });
+
+                    if (handled.recorded) {
+                      repliesFound++;
+                      logger.info(
+                        {
+                          email: fromAddress,
+                          campaignId: matchingRecipient.campaign_id,
+                          accountId: account.id,
+                          category: handled.category,
+                        },
+                        "Detected human reply from recipient, stop-on-reply activated"
+                      );
+                    }
+                  }
+                }
+              } catch {
+                // Ignore single message parse error
+              }
+            }
+          }
+        } finally {
+          try {
+            lock?.release?.();
+          } catch {}
+        }
+
+        await db.email_accounts.update({
+          where: { id: account.id },
+          data: {
+            last_polled_at: new Date(),
+            ...(isImapErrorMessage(account.last_error) ? { last_error: null } : {}),
+          },
+        });
+      })(),
+      options.perAccountTimeoutMs,
+      `IMAP poll timeout after ${Math.round(options.perAccountTimeoutMs / 1000)}s`
+    );
+  } catch (err: unknown) {
+    const errDetails = extractImapErrorDetails(err);
+    const clientErr = getLastError();
+    const code =
+      errDetails.code !== "IMAP_ERROR" ? errDetails.code : clientErr?.code || "IMAP_ERROR";
+    const message = errDetails.message || clientErr?.message || "Unknown IMAP error";
+
+    if (/timeout/i.test(message) || code === "ETIMEDOUT") {
+      timedOutOrSocketErrored = true;
+    }
+
+    logger.warn(
+      {
+        accountId: account.id,
+        host: hostForLog,
+        code,
+        err: message,
+      },
+      "Error polling IMAP inbox"
+    );
+
+    const errorAt = options.now.toISOString();
+    const isAuthError =
+      code === "EAUTH" ||
+      /EAUTH|AUTHENTICATIONFAILED|Invalid credentials|BadCredentials/i.test(message);
+
+    const shortError = isAuthError
+      ? `IMAP authorization failed (${code}) at ${errorAt}: ${message}`.slice(0, 240)
+      : `IMAP poll error (${code}) at ${errorAt}: ${message}`.slice(0, 240);
+
+    await db.email_accounts
+      .update({
+        where: { id: account.id },
+        data: {
+          ...(isAuthError ? { status: "needs_attention" } : {}),
+          last_error: shortError,
+        },
+      })
+      .catch((dbErr: unknown) => {
+        logger.warn(
+          {
+            accountId: account.id,
+            host: hostForLog,
+            err: extractImapErrorDetails(dbErr).message,
+          },
+          "Failed to persist IMAP poll error on email account"
+        );
+      });
+  } finally {
+    await safeCloseImapClient(client, {
+      forceClose: timedOutOrSocketErrored || Boolean(getLastError()),
+    });
+  }
+
+  return {
+    checked: 1,
+    repliesFound,
+    bouncesFound,
+    autoRepliesFound,
+  };
+}
+
+/**
+ * Polls active IMAP inboxes for replies, bounces, and auto-responders with bounded concurrency.
+ * Immediately stops followup sequence when a genuine reply is detected.
+ */
+export async function pollInboxesForReplies(
+  options: PollInboxesOptions = {}
+): Promise<PollResult> {
   const activeAccounts = await db.email_accounts.findMany({
     where: { status: "active" },
   });
+
+  const accountsWithImap = activeAccounts.filter((acc: any) => Boolean(acc.imap_host));
+  if (accountsWithImap.length === 0) {
+    return { checked: 0, repliesFound: 0, bouncesFound: 0, autoRepliesFound: 0 };
+  }
+
+  const perAccountTimeoutMs = options.perAccountTimeoutMs ?? 75_000;
+  const concurrency = Math.max(1, Math.min(options.concurrency ?? 3, accountsWithImap.length));
+  const now = options.now ?? new Date();
 
   let checkedCount = 0;
   let repliesFound = 0;
   let bouncesFound = 0;
   let autoRepliesFound = 0;
+  let nextIndex = 0;
 
-  for (const account of activeAccounts) {
-    if (!account.imap_host) continue;
-
-    checkedCount++;
-    let client: ImapFlow | null = null;
-
-    try {
-      const creds = await getDecryptedAccountCredentials(account.id);
-      if (!creds || !creds.imap_host) continue;
-
-      client = new ImapFlow({
-        host: creds.imap_host,
-        port: creds.imap_port || 993,
-        secure: creds.imap_security === "ssl" || creds.imap_port === 993,
-        auth: {
-          user: creds.imap_username || account.from_email,
-          pass: creds.imap_password,
-        },
-        logger: false,
+  const worker = async () => {
+    while (nextIndex < accountsWithImap.length) {
+      const idx = nextIndex++;
+      const account = accountsWithImap[idx];
+      const res = await pollSingleInboxAccount(account, {
+        perAccountTimeoutMs,
+        now,
+        createClient: options.createClient,
       });
-
-      // Strict timeout (8 seconds)
-      const connectPromise = client.connect();
-      const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error("IMAP Connection timeout")), 8000)
-      );
-      await Promise.race([connectPromise, timeoutPromise]);
-
-      const lock = await client.getMailboxLock("INBOX");
-
-      // Monitored sender accounts: this inbox + any inboxes forwarding replies here
-      let monitoredAccountIds: string[] = [account.id];
-      try {
-        const forwarding = await db.email_accounts.findMany({
-          where: {
-            user_id: account.user_id,
-            OR: [
-              { reply_inbox_account_id: account.id },
-              { reply_to: account.from_email },
-            ],
-          },
-          select: { id: true },
-        });
-        if (forwarding && forwarding.length > 0) {
-          monitoredAccountIds = [account.id, ...forwarding.map((f: any) => f.id)];
-        }
-      } catch {}
-
-      try {
-        // Fetch last 25 messages
-        const status = await client.status("INBOX", { messages: true });
-        const totalMsgs = status && typeof status === "object" && status.messages ? status.messages : 0;
-        if (totalMsgs > 0) {
-          const fetchRange = `${Math.max(1, totalMsgs - 24)}:*`;
-
-          for await (const message of client.fetch(fetchRange, { envelope: true, source: true, uid: true })) {
-            try {
-              const envelope = message.envelope;
-              if (!envelope || !message.source) continue;
-
-              const fromAddress = envelope.from?.[0]?.address?.toLowerCase().trim() || "";
-              const inReplyTo = (envelope.inReplyTo || "").trim();
-              const subject = envelope.subject || "";
-
-              if (!fromAddress) continue;
-
-              // 0. Intercept Self Warm-up Pool messages BEFORE bounce or campaign lead matching
-              const sourcePeek = Buffer.isBuffer(message.source)
-                ? message.source.subarray(0, 8192).toString("utf8").toLowerCase()
-                : String(message.source).slice(0, 8192).toLowerCase();
-              if (sourcePeek.includes("x-leadreachai-warmup")) {
-                const warmupParsed = await (simpleParser as any)(message.source);
-                if (isWarmupMessageHeaders(warmupParsed.headers)) {
-                  const rawRefs = warmupParsed.headers?.get("references");
-                  const refIds: string[] = [];
-                  if (typeof rawRefs === "string") {
-                    const m = rawRefs.match(/<[^>]+>/g);
-                    if (m) refIds.push(...m);
-                  } else if (Array.isArray(rawRefs)) {
-                    for (const item of rawRefs) {
-                      const m = typeof item === "string" ? item.match(/<[^>]+>/g) : null;
-                      if (m) refIds.push(...m);
-                    }
-                  }
-
-                  await handleIncomingWarmupEmail({
-                    receivingAccount: account,
-                    fromAddress,
-                    messageId: envelope.messageId || "",
-                    inReplyTo,
-                    references: refIds,
-                    subject,
-                    headers: warmupParsed.headers,
-                  });
-
-                  try {
-                    if (message.uid) {
-                      await client.messageFlagsAdd(String(message.uid), ["\\Seen"], { uid: true });
-                    }
-                  } catch {}
-                  continue;
-                }
-              }
-
-              // 1. Check for Bounce (mailer-daemon / postmaster)
-              if (isBounceMessage(fromAddress, subject)) {
-                const parsed = await (simpleParser as any)(message.source);
-                const bounceBody = parsed.text || "";
-                const emailMatch = bounceBody.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
-                if (emailMatch) {
-                  const bouncedEmail = emailMatch[0].toLowerCase();
-                  const rec = await db.campaign_recipients.findFirst({
-                    where: {
-                      email: bouncedEmail,
-                      assigned_account_id: { in: monitoredAccountIds },
-                    },
-                    orderBy: { last_sent_at: "desc" },
-                  });
-                  if (rec && rec.status !== "bounced") {
-                    await recordHardBounceAndSuppress({
-                      userId: rec.user_id,
-                      accountId: rec.assigned_account_id || account.id,
-                      recipientId: rec.id,
-                      campaignId: rec.campaign_id,
-                      email: bouncedEmail,
-                      reason: "Delivery failed / bounced",
-                    });
-                    bouncesFound++;
-                  }
-                }
-                continue;
-              }
-
-              // 2. Parse body to inspect for Auto-Reply / Out of Office
-              const parsed = await (simpleParser as any)(message.source);
-              const bodyText = parsed.text || "";
-
-              // 3. Match against campaign recipients:
-              // Priority 1: exact Message-ID (In-Reply-To / References) across this user's campaigns
-              let matchingRecipient: any = null;
-              const refCandidates: string[] = [];
-              if (inReplyTo) {
-                refCandidates.push(inReplyTo);
-              }
-              const headerRefs = parsed.headers?.get("references");
-              if (typeof headerRefs === "string") {
-                const matches = headerRefs.match(/<[^>]+>/g);
-                if (matches) {
-                  refCandidates.push(...matches);
-                }
-              } else if (Array.isArray(headerRefs)) {
-                for (const r of headerRefs) {
-                  if (typeof r === "string") {
-                    const matches = r.match(/<[^>]+>/g);
-                    if (matches) refCandidates.push(...matches);
-                  }
-                }
-              }
-
-              if (refCandidates.length > 0) {
-                matchingRecipient = await db.campaign_recipients.findFirst({
-                  where: {
-                    thread_message_id: { in: refCandidates },
-                    user_id: account.user_id,
-                  },
-                });
-              }
-
-              // Priority 2: fromAddress belonging to monitored senders
-              if (!matchingRecipient) {
-                matchingRecipient = await db.campaign_recipients.findFirst({
-                  where: {
-                    email: fromAddress,
-                    assigned_account_id: { in: monitoredAccountIds },
-                  },
-                  orderBy: { last_sent_at: "desc" },
-                });
-              }
-
-              // Priority 3: subject match on recent dispatches
-              if (!matchingRecipient && subject) {
-                const cleanSubj = subject.replace(/^(re|fwd|fw):\s*/i, "").trim().toLowerCase();
-                if (cleanSubj.length > 3) {
-                  const candidates = await db.campaign_recipients.findMany({
-                    where: {
-                      email: fromAddress,
-                      user_id: account.user_id,
-                    },
-                    orderBy: { last_sent_at: "desc" },
-                    take: 5,
-                  });
-                  matchingRecipient =
-                    candidates.find((c: any) => {
-                      const gen = (c.generated_subject || "").toLowerCase().trim();
-                      return gen && (gen.includes(cleanSubj) || cleanSubj.includes(gen));
-                    }) || candidates[0];
-                }
-              }
-
-              if (matchingRecipient) {
-                // Check if this is an automated Out of Office reply
-                if (isAutoReplyMessage(subject, bodyText)) {
-                  await db.email_messages.create({
-                    data: {
-                      user_id: matchingRecipient.user_id,
-                      recipient_id: matchingRecipient.id,
-                      email_account_id: account.id,
-                      direction: "in",
-                      kind: "auto_reply",
-                      message_id: envelope.messageId || `autoreply_${Date.now()}`,
-                      in_reply_to: inReplyTo || null,
-                      subject,
-                      snippet: bodyText.slice(0, 150),
-                      status: "received",
-                      reply_category: "out_of_office",
-                      reply_category_source: "rule",
-                      sent_at: envelope.date || new Date(),
-                    },
-                  });
-                  autoRepliesFound++;
-                  logger.info(
-                    { email: fromAddress, campaignId: matchingRecipient.campaign_id },
-                    "Detected out-of-office auto-reply, followups maintained"
-                  );
-                  continue;
-                }
-
-                // 4. Genuine human reply: STOP-ON-REPLY GUARANTEE + safe AI classification
-                if (matchingRecipient.status !== "replied") {
-                  const handled = await recordHumanReplyAndClassify({
-                    recipient: matchingRecipient,
-                    accountId: account.id,
-                    messageId: envelope.messageId || `reply_${Date.now()}`,
-                    inReplyTo,
-                    subject,
-                    bodyText,
-                    sentAt: envelope.date || new Date(),
-                  });
-
-                  if (handled.recorded) {
-                    repliesFound++;
-                    logger.info(
-                      {
-                        email: fromAddress,
-                        campaignId: matchingRecipient.campaign_id,
-                        accountId: account.id,
-                        category: handled.category,
-                      },
-                      "Detected human reply from recipient, stop-on-reply activated"
-                    );
-                  }
-                }
-              }
-            } catch (msgErr) {
-              // Ignore single message parse error
-            }
-          }
-        }
-      } finally {
-        lock.release();
-      }
-
-      await db.email_accounts.update({
-        where: { id: account.id },
-        data: {
-          last_polled_at: new Date(),
-          ...(isImapErrorMessage(account.last_error) ? { last_error: null } : {}),
-        },
-      });
-    } catch (err: unknown) {
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      logger.warn({ accountId: account.id, error: errorMsg }, "Error polling IMAP inbox");
-
-      if (
-        errorMsg.includes("EAUTH") ||
-        errorMsg.includes("AUTHENTICATIONFAILED") ||
-        errorMsg.includes("Invalid credentials") ||
-        errorMsg.includes("BadCredentials")
-      ) {
-        await db.email_accounts.update({
-          where: { id: account.id },
-          data: {
-            status: "needs_attention",
-            last_error: `IMAP authorization failed: ${errorMsg}`,
-          },
-        });
-      }
-    } finally {
-      if (client) {
-        try {
-          await client.logout();
-        } catch {}
-      }
+      checkedCount += res.checked;
+      repliesFound += res.repliesFound;
+      bouncesFound += res.bouncesFound;
+      autoRepliesFound += res.autoRepliesFound;
     }
-  }
+  };
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
   return { checked: checkedCount, repliesFound, bouncesFound, autoRepliesFound };
 }

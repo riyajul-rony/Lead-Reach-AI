@@ -526,6 +526,7 @@ class LocalDevMockDb {
       return localDevStore.getEmailAccounts((a) => {
         if (where?.user_id && a.user_id !== where.user_id) return false;
         if (where?.status && a.status !== where.status) return false;
+        if (where?.warmup_enabled !== undefined && Boolean(a.warmup_enabled) !== Boolean(where.warmup_enabled)) return false;
         if (where?.id?.in && Array.isArray(where.id.in) && !where.id.in.includes(a.id)) return false;
         if (where?.OR && Array.isArray(where.OR)) {
           const orMatch = where.OR.some((cond: any) => {

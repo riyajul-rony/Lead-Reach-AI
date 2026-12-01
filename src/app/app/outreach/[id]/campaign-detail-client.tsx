@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { formatSendingScheduleSummary } from "@/lib/sending-window";
 
 export interface CampaignDetail {
   campaign: any;
@@ -46,6 +47,11 @@ export interface CampaignDetail {
   recipients: any[];
   steps?: any[];
   variantStats?: any[];
+  waitingStatus?: {
+    waitingSummary: string | null;
+    reasonCode?: string;
+    nextResumeLabel?: string;
+  } | null;
 }
 
 export function CampaignDetailClient({
@@ -236,6 +242,13 @@ export function CampaignDetailClient({
         </div>
       )}
 
+      {isRunning && data.waitingStatus?.waitingSummary && (
+        <div className="px-3.5 py-2.5 text-xs rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300 flex items-center gap-2">
+          <Clock size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
+          <span className="font-medium">{data.waitingStatus.waitingSummary}</span>
+        </div>
+      )}
+
       {/* Analytics Tile Cards */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="rounded-xl border border-border bg-surface p-4">
@@ -341,8 +354,16 @@ export function CampaignDetailClient({
             <Layers size={15} className="text-primary" /> Multi-Step Campaign Funnel
           </h2>
           <span className="text-xs text-muted">
-            Timezone: <strong className="text-fg">{campaign.timezone || "UTC"}</strong> &bull; Jitter:{" "}
-            {campaign.jitter_min_sec || 60}s - {campaign.jitter_max_sec || 180}s
+            Window:{" "}
+            <strong className="text-fg">
+              {formatSendingScheduleSummary({
+                timezone: campaign.timezone,
+                startHour: campaign.send_window?.startHour,
+                endHour: campaign.send_window?.endHour,
+                daysOfWeek: campaign.days_of_week,
+              })}
+            </strong>{" "}
+            &bull; Jitter: {campaign.jitter_min_sec || 60}s - {campaign.jitter_max_sec || 180}s
           </span>
         </div>
 

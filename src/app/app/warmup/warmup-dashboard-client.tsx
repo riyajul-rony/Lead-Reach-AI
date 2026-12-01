@@ -236,14 +236,14 @@ export function WarmupDashboardClient({
           a.id === acc.id
             ? {
                 ...a,
-                warmup_enabled: nextEnabled,
+                warmup_enabled: Boolean(json.data?.warmup_enabled ?? nextEnabled),
                 effective_daily_limit:
                   json.data?.effective_daily_limit ?? a.effective_daily_limit,
               }
             : a
         )
       );
-      await refreshLogs(logsData.page || 1);
+      await refreshAll();
     } catch (err: any) {
       setErrorMsg(err?.message || "Failed to toggle warm-up setting.");
     } finally {
