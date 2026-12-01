@@ -165,13 +165,17 @@ export async function runSelfWarmupTick(
     Math.max(1, Number(process.env.SELF_WARMUP_MAX_PER_TICK || "5"))
   );
 
-  const warmupAccounts = await db.email_accounts.findMany({
+  const warmupAccountsRaw = await db.email_accounts.findMany({
     where: {
       status: "active",
       warmup_enabled: true,
     },
     select: WARMUP_ACCOUNT_SELECT,
   });
+
+  const warmupAccounts = warmupAccountsRaw.filter(
+    (acc: any) => acc.status === "active" && Boolean(acc.warmup_enabled)
+  );
 
   // Group strictly per user_id — accounts ONLY warm up within the same user's own pool
   const byUser = new Map<string, any[]>();
@@ -348,6 +352,11 @@ export async function handleIncomingWarmupEmail(
     ...(input.references || []),
   ].filter((v): v is string => Boolean(v && String(v).trim()));
 
+  // Respect warm-up toggle OFF: never auto-reply from an inbox whose warm-up is disabled or inactive
+  if (input.receivingAccount?.status !== "active" || !input.receivingAccount?.warmup_enabled) {
+    return { handled: true, replied: false, reason: "warmup_disabled" };
+  }
+
   let log: any = null;
   if (warmupId) {
     log = await db.warmup_logs.findFirst({
@@ -368,6 +377,19 @@ export async function handleIncomingWarmupEmail(
 
   if (!log) {
     return { handled: true, replied: false, reason: "log_not_found" };
+  }
+
+  // Also stop replying if the original warm-up sender toggled warm-up OFF or became inactive
+  if (log.from_account_id && db.email_accounts?.findUnique) {
+    const senderAcc = await db.email_accounts
+      .findUnique({
+        where: { id: log.from_account_id },
+        select: { status: true, warmup_enabled: true },
+      })
+      .catch(() => null);
+    if (senderAcc && (senderAcc.status !== "active" || !senderAcc.warmup_enabled)) {
+      return { handled: true, replied: false, reason: "sender_warmup_disabled" };
+    }
   }
 
   // CRITICAL LOOP GUARD: Only reply once when status === "sent"

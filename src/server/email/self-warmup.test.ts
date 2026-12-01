@@ -322,4 +322,125 @@ describe("Phase 3 Step 5: Self Warm-up Pool", () => {
     const updatedFrom = await db.email_accounts.findUnique({ where: { id: fromAcc.id } });
     expect(updatedFrom?.last_error).toContain("SMTP connection refused");
   });
+
+  it("7. Stops both warm-up sends and automated warm-up replies immediately when warmup_enabled is turned OFF", async () => {
+    const uid = `u-wu-off-${Date.now()}`;
+    const accA = await db.email_accounts.create({
+      data: {
+        id: `acc-off-a-${Date.now()}`,
+        user_id: uid,
+        provider: "smtp",
+        label: "Gmail Off",
+        from_email: `off-a-${Date.now()}@gmail.com`,
+        status: "active",
+        warmup_enabled: false, // Toggled OFF
+        imap_host: "imap.gmail.com",
+        imap_password_enc: "enc",
+        daily_limit: 50,
+        hourly_limit: 25,
+      },
+    });
+    const accB = await db.email_accounts.create({
+      data: {
+        id: `acc-off-b-${Date.now()}`,
+        user_id: uid,
+        provider: "smtp",
+        label: "Active Peer 1",
+        from_email: `on-b-${Date.now()}@gmail.com`,
+        status: "active",
+        warmup_enabled: true,
+        imap_host: "imap.gmail.com",
+        imap_password_enc: "enc",
+        daily_limit: 50,
+        hourly_limit: 25,
+      },
+    });
+    const accC = await db.email_accounts.create({
+      data: {
+        id: `acc-off-c-${Date.now()}`,
+        user_id: uid,
+        provider: "smtp",
+        label: "Active Peer 2",
+        from_email: `on-c-${Date.now()}@gmail.com`,
+        status: "active",
+        warmup_enabled: true,
+        imap_host: "imap.gmail.com",
+        imap_password_enc: "enc",
+        daily_limit: 50,
+        hourly_limit: 25,
+      },
+    });
+
+    // 1. Outgoing warm-up tick must NOT send from or to accA (warmup_enabled: false)
+    const sentPayloads: any[] = [];
+    const transportMock = vi.fn(async (input: any) => {
+      sentPayloads.push(input);
+      return { messageId: input.explicitMessageId };
+    });
+    await runSelfWarmupTick(transportMock);
+    expect(sentPayloads.some((p) => p.account.id === accA.id || p.to === accA.from_email)).toBe(false);
+
+    // 2. Prior warm-up email sitting in accA's INBOX must NOT trigger an auto-reply when accA.warmup_enabled === false
+    const logToOffReceiver = `wu-log-rx-off-${Date.now()}`;
+    await db.warmup_logs.create({
+      data: {
+        id: logToOffReceiver,
+        user_id: uid,
+        from_account_id: accB.id,
+        to_account_id: accA.id,
+        message_id: `<warmup-${logToOffReceiver}@gmail.com>`,
+        subject: "Prior warmup email",
+        status: "sent",
+        sent_at: new Date(),
+      },
+    });
+
+    const replySpy = vi.fn(async () => ({ messageId: "<reply>" }));
+    const rxOffRes = await handleIncomingWarmupEmail(
+      {
+        receivingAccount: accA,
+        fromAddress: accB.from_email,
+        messageId: `<warmup-${logToOffReceiver}@gmail.com>`,
+        subject: "Prior warmup email",
+        headers: new Map([
+          [WARMUP_HEADER.toLowerCase(), "true"],
+          [WARMUP_ID_HEADER.toLowerCase(), logToOffReceiver],
+        ]),
+      },
+      replySpy
+    );
+    expect(rxOffRes).toEqual({ handled: true, replied: false, reason: "warmup_disabled" });
+    expect(replySpy).not.toHaveBeenCalled();
+
+    // 3. If original sender (accA) turned warmup OFF after sending to active accC, accC must NOT reply either
+    const logFromOffSender = `wu-log-tx-off-${Date.now()}`;
+    await db.warmup_logs.create({
+      data: {
+        id: logFromOffSender,
+        user_id: uid,
+        from_account_id: accA.id,
+        to_account_id: accC.id,
+        message_id: `<warmup-${logFromOffSender}@gmail.com>`,
+        subject: "Prior sent before toggle off",
+        status: "sent",
+        sent_at: new Date(),
+      },
+    });
+
+    const txOffRes = await handleIncomingWarmupEmail(
+      {
+        receivingAccount: accC,
+        fromAddress: accA.from_email,
+        messageId: `<warmup-${logFromOffSender}@gmail.com>`,
+        subject: "Prior sent before toggle off",
+        headers: new Map([
+          [WARMUP_HEADER.toLowerCase(), "true"],
+          [WARMUP_ID_HEADER.toLowerCase(), logFromOffSender],
+        ]),
+      },
+      replySpy
+    );
+    expect(txOffRes).toEqual({ handled: true, replied: false, reason: "sender_warmup_disabled" });
+    expect(replySpy).not.toHaveBeenCalled();
+  });
 });

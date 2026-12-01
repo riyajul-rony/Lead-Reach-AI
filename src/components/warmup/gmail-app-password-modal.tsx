@@ -23,7 +23,7 @@ interface GmailAppPasswordModalProps {
   onClose: () => void;
   onSuccess: () => Promise<void> | void;
   initialEmail?: string;
-  existingAccounts?: Array<{ id: string; from_email: string }>;
+  existingAccounts?: Array<{ id: string; from_email: string; warmup_enabled?: boolean }>;
 }
 
 export function GmailAppPasswordModal({
@@ -37,6 +37,7 @@ export function GmailAppPasswordModal({
   const [appPassword, setAppPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [enableWarmup, setEnableWarmup] = useState(true);
 
   const [label, setLabel] = useState("");
   const [senderName, setSenderName] = useState("");
@@ -57,12 +58,23 @@ export function GmailAppPasswordModal({
     imapMsg?: string;
   } | null>(null);
 
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanPass = stripAppPasswordSpaces(appPassword);
+  const matchingExisting = existingAccounts.find(
+    (a) => a.from_email?.toLowerCase().trim() === cleanEmail
+  );
+
   useEffect(() => {
     if (isOpen) {
+      const normalizedInit = (initialEmail || "").trim().toLowerCase();
+      const matched = existingAccounts.find(
+        (a) => a.from_email?.toLowerCase().trim() === normalizedInit
+      );
       setEmail(initialEmail || "");
       setAppPassword("");
       setShowPassword(false);
       setShowAdvanced(false);
+      setEnableWarmup(matched ? Boolean(matched.warmup_enabled) : true);
       setLabel("");
       setSenderName("");
       setSmtpHost("smtp.gmail.com");
@@ -74,15 +86,16 @@ export function GmailAppPasswordModal({
       setErrorMsg(null);
       setTestResult(null);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, initialEmail]);
 
-  if (!isOpen) return null;
+  useEffect(() => {
+    if (isOpen && matchingExisting && matchingExisting.warmup_enabled !== undefined) {
+      setEnableWarmup(Boolean(matchingExisting.warmup_enabled));
+    }
+  }, [isOpen, matchingExisting?.id, matchingExisting?.warmup_enabled]);
 
-  const cleanEmail = email.trim().toLowerCase();
-  const cleanPass = stripAppPasswordSpaces(appPassword);
-  const matchingExisting = existingAccounts.find(
-    (a) => a.from_email?.toLowerCase().trim() === cleanEmail
-  );
+  if (!isOpen) return null;
 
   const handlePasswordChange = (rawVal: string) => {
     setAppPassword(stripAppPasswordSpaces(rawVal));
@@ -165,7 +178,7 @@ export function GmailAppPasswordModal({
           imap_security: imapSecurity,
           imap_username: cleanEmail,
           imap_password: cleanPass,
-          warmup_enabled: true,
+          warmup_enabled: enableWarmup,
           status: "active",
         }),
       });
@@ -197,7 +210,7 @@ export function GmailAppPasswordModal({
             imap_security: imapSecurity,
             imap_username: cleanEmail,
             imap_password: cleanPass,
-            warmup_enabled: true,
+            warmup_enabled: enableWarmup,
           }),
         });
 
@@ -273,10 +286,20 @@ export function GmailAppPasswordModal({
             />
             {matchingExisting && (
               <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1">
-                This email is already connected — saving will upgrade it with App Password + IMAP credentials and enable Warm-up.
+                This email is already connected — saving will update its App Password + IMAP credentials without resetting your warm-up preference.
               </p>
             )}
           </div>
+
+          <label className="flex items-center gap-2 rounded-lg border border-border bg-bgSubtle px-3 py-2 text-xs text-fg cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={enableWarmup}
+              onChange={(e) => setEnableWarmup(e.target.checked)}
+              className="checkbox checkbox-xs"
+            />
+            <span>Enable Self Warm-up for this inbox after saving</span>
+          </label>
 
           <div>
             <label className="text-xs font-semibold text-fg block mb-1">
@@ -498,7 +521,11 @@ export function GmailAppPasswordModal({
                 disabled={saving || !cleanEmail || !cleanPass}
                 icon={saving ? <Loader2 size={12} className="animate-spin" /> : undefined}
               >
-                {saving ? "Saving..." : "Save & Enable Warm-up"}
+                {saving
+                  ? "Saving..."
+                  : enableWarmup
+                    ? "Save & Enable Warm-up"
+                    : "Save Account"}
               </Button>
             </div>
           </div>
