@@ -421,7 +421,7 @@ export function CampaignDetailClient({
               Traffic is automatically round-robined with a strict hard cap of 25 emails / hour per inbox.
             </p>
           </div>
-          <Link href="/app/outreach/email-accounts">
+          <Link href="/app/email-accounts">
             <Button variant="ghost" size="sm">
               Manage Inboxes
             </Button>

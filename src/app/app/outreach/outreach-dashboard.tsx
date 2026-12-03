@@ -25,7 +25,6 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { InfoTooltip } from "@/components/outreach/info-tooltip";
-import { EmailAccountsManager, EmailAccount } from "./email-accounts/email-accounts-manager";
 
 export interface CampaignSummary {
   id: string;
@@ -60,7 +59,7 @@ export interface ReplySummary {
 
 interface OutreachDashboardProps {
   initialCampaigns: CampaignSummary[];
-  initialAccounts?: EmailAccount[];
+  initialAccountsCount?: number;
   initialReplies?: ReplySummary[];
   totalRepliesCount?: number;
   trialExpired?: boolean;
@@ -68,19 +67,16 @@ interface OutreachDashboardProps {
 
 export function OutreachDashboard({
   initialCampaigns,
-  initialAccounts = [],
+  initialAccountsCount = 0,
   initialReplies = [],
   totalRepliesCount = 0,
   trialExpired = false,
 }: OutreachDashboardProps) {
   const searchParams = useSearchParams();
   const initialTabParam = searchParams.get("tab");
-  const validTab =
-    initialTabParam === "accounts" || initialTabParam === "replies"
-      ? initialTabParam
-      : "campaigns";
+  const validTab = initialTabParam === "replies" ? "replies" : "campaigns";
 
-  const [activeTab, setActiveTab] = useState<"campaigns" | "accounts" | "replies">(validTab);
+  const [activeTab, setActiveTab] = useState<"campaigns" | "replies">(validTab);
   const [campaigns, setCampaigns] = useState<CampaignSummary[]>(initialCampaigns);
   const [filterTab, setFilterTab] = useState<"all" | "running" | "paused" | "completed" | "draft">("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -89,15 +85,15 @@ export function OutreachDashboard({
   // Sync active tab with searchParams on browser back/forward or external link
   useEffect(() => {
     const currentTab = searchParams.get("tab");
-    if (currentTab === "accounts" || currentTab === "replies") {
-      setActiveTab(currentTab);
+    if (currentTab === "replies") {
+      setActiveTab("replies");
     } else {
       setActiveTab("campaigns");
     }
   }, [searchParams]);
 
   // Tab change handler with URL sync
-  const handleTabChange = (tab: "campaigns" | "accounts" | "replies") => {
+  const handleTabChange = (tab: "campaigns" | "replies") => {
     setActiveTab(tab);
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
@@ -151,27 +147,27 @@ export function OutreachDashboard({
   return (
     <div className="space-y-6">
       {/* 1-Line Onboarding Guide Banner if No Email Accounts Connected */}
-      {initialAccounts.length === 0 && (
+      {initialAccountsCount === 0 && (
         <div className="p-3.5 rounded-xl border border-amber-500/30 bg-amber-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2.5 text-amber-900 dark:text-amber-200">
             <AlertTriangle size={16} className="text-amber-500 shrink-0" />
             <span>
-              <strong>Connect your first email to get started</strong> — You need at least 1 sender inbox connected before cold campaigns can be dispatched.
+              <strong>Connect your first email to get started</strong> — You need at least 1 sender inbox connected in Email Accounts before cold campaigns can be dispatched.
             </span>
           </div>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => handleTabChange("accounts")}
-            className="shrink-0 self-start sm:self-auto"
-            icon={<Plus size={13} />}
-          >
-            Connect Email
-          </Button>
+          <Link href="/app/email-accounts" className="shrink-0 self-start sm:self-auto">
+            <Button
+              variant="secondary"
+              size="sm"
+              rightIcon={<ArrowRight size={13} />}
+            >
+              Go to Email Accounts
+            </Button>
+          </Link>
         </div>
       )}
 
-      {/* 3 Main Navigation Tabs */}
+      {/* Main Navigation Tabs */}
       <div className="flex items-center gap-1 border-b border-border pb-px" role="tablist">
         <button
           type="button"
@@ -195,31 +191,6 @@ export function OutreachDashboard({
             }`}
           >
             {campaigns.length}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          id="tab-btn-accounts"
-          role="tab"
-          aria-selected={activeTab === "accounts"}
-          onClick={() => handleTabChange("accounts")}
-          className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-all -mb-px ${
-            activeTab === "accounts"
-              ? "border-primary text-primary font-semibold"
-              : "border-transparent text-muted hover:text-fg"
-          }`}
-        >
-          <Mail size={15} />
-          <span>Email Accounts</span>
-          <span
-            className={`ml-1 text-[11px] px-2 py-0.5 rounded-full font-mono ${
-              activeTab === "accounts"
-                ? "bg-primary/10 text-primary"
-                : "bg-bgSubtle border border-border text-muted"
-            }`}
-          >
-            {initialAccounts.length}
           </span>
         </button>
 
@@ -444,7 +415,10 @@ export function OutreachDashboard({
                       </div>
                       <div className="text-xs font-semibold text-fg">Connect Email</div>
                       <div className="text-[11px] text-muted">
-                        Connect your Gmail, Outlook, or business SMTP sender inbox
+                        Connect a Gmail App Password or custom SMTP/IMAP mailbox in{" "}
+                        <Link href="/app/email-accounts" className="text-primary hover:underline font-medium">
+                          Email Accounts
+                        </Link>
                       </div>
                     </div>
                     <div className="p-3.5 rounded-[8px] border border-border bg-surface space-y-1 hover:border-borderStrong transition-colors">
@@ -627,16 +601,7 @@ export function OutreachDashboard({
       )}
 
       {/* ========================================================== */}
-      {/* TAB 2: EMAIL ACCOUNTS                                      */}
-      {/* ========================================================== */}
-      {activeTab === "accounts" && (
-        <div className="space-y-4">
-          <EmailAccountsManager initialAccounts={initialAccounts} />
-        </div>
-      )}
-
-      {/* ========================================================== */}
-      {/* TAB 3: INBOX & REPLIES                                     */}
+      {/* TAB 2: INBOX & REPLIES                                     */}
       {/* ========================================================== */}
       {activeTab === "replies" && (
         <div className="space-y-4">

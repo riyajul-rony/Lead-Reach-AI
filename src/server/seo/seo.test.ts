@@ -134,6 +134,7 @@ describe("Phase 4 Step 2: strict noindex, nofollow on private/auth/api routes", 
     const privatePaths = [
       "/app",
       "/app/dashboard",
+      "/app/email-accounts",
       "/app/warmup",
       "/admin",
       "/admin/users",

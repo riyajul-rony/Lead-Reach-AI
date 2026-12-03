@@ -61,9 +61,9 @@ export default async function HubPage() {
               Generate Leads
             </Button>
           </Link>
-          <Link href="/app/outreach/email-accounts">
+          <Link href="/app/email-accounts">
             <Button variant="secondary" size="sm" icon={<Mail size={13} />}>
-              Connect Inbox
+              Email Accounts
             </Button>
           </Link>
         </div>

@@ -7,7 +7,7 @@ import { WarmupDashboardClient } from "./warmup-dashboard-client";
 export const metadata = {
   title: "Email Warm-up — Lead Reach AI",
   description:
-    "Manage your private Self Warm-up Pool, daily ramp-up limits, and Gmail App Password connections.",
+    "Manage your private Self Warm-up Pool, daily ramp-up limits, and warm-up schedules across your connected mailboxes.",
 };
 
 export default async function WarmupPage() {

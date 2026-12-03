@@ -120,7 +120,7 @@ describe("Prompt 01 (B-03): Remove Google OAuth Mailbox Connection, App Password
 
     // UI manager has no Connect with Google, no Outlook preset, and includes Outlook warning note
     const managerSrc = fs.readFileSync(
-      path.join(repoRoot, "src/app/app/outreach/email-accounts/email-accounts-manager.tsx"),
+      path.join(repoRoot, "src/components/email-accounts/email-accounts-manager.tsx"),
       "utf8"
     );
     expect(managerSrc).not.toContain("Connect with Google");

@@ -183,9 +183,11 @@ function formatFriendlyError(rawError?: string, host: string = ""): string {
 export function EmailAccountsManager({
   initialAccounts,
   trialExpired = false,
+  initialError = null,
 }: {
   initialAccounts: EmailAccount[];
   trialExpired?: boolean;
+  initialError?: string | null;
 }) {
   const searchParams = useSearchParams();
   const [accounts, setAccounts] = useState<EmailAccount[]>(initialAccounts);
@@ -266,11 +268,11 @@ export function EmailAccountsManager({
       .finally(() => setLoadingWarmup(false));
   }, [warmupStateKey]);
 
-  // Banner notification from query error
+  // Banner notification from query error or initial server load error
   const [bannerNotice, setBannerNotice] = useState<{
     type: "success" | "error";
     text: string;
-  } | null>(null);
+  } | null>(initialError ? { type: "error", text: initialError } : null);
 
   useEffect(() => {
     if (searchParams.get("error")) {
@@ -840,17 +842,17 @@ export function EmailAccountsManager({
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
           <div className="flex items-center gap-2 text-xs text-muted mb-1">
-            <Link href="/app/outreach" className="hover:text-fg transition-colors flex items-center gap-1">
-              <ArrowLeft size={13} /> Outreach Campaigns
+            <Link href="/app" className="hover:text-fg transition-colors flex items-center gap-1">
+              <ArrowLeft size={13} /> Workspace
             </Link>
             <span>/</span>
-            <span className="text-fg font-medium">Sender Accounts</span>
+            <span className="text-fg font-medium">Email Accounts</span>
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-fg flex items-center gap-2">
-            Sender Inboxes &amp; Email Accounts
+            Email Accounts
           </h1>
           <p className="mt-1 text-xs sm:text-sm text-muted">
-            Connect email accounts using an App Password over SMTP and IMAP with warm-up schedules and 25/hr protection.
+            The single place to connect, edit, or remove mailboxes using an App Password over SMTP and IMAP.
           </p>
         </div>
 

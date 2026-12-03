@@ -100,9 +100,9 @@ export default async function IntegrationsSettingsPage() {
                 <Mail size={20} />
               </div>
               <div>
-                <div className="font-semibold text-sm text-fg">Outreach Sender Accounts (SMTP/IMAP)</div>
+                <div className="font-semibold text-sm text-fg">Email Accounts (SMTP/IMAP)</div>
                 <div className="text-xs text-muted">
-                  {emailAccounts.length} inboxes rotating with 25/hr rate-limiting &amp; IMAP poller.
+                  {emailAccounts.length} mailboxes rotating with 25/hr rate-limiting &amp; IMAP poller.
                 </div>
               </div>
             </div>
@@ -110,9 +110,9 @@ export default async function IntegrationsSettingsPage() {
               <Badge variant={emailAccounts.length > 0 ? "success" : "warning"} size="sm" dot>
                 {emailAccounts.length > 0 ? `${emailAccounts.length} Active` : "Not Connected"}
               </Badge>
-              <Link href="/app/outreach/email-accounts">
+              <Link href="/app/email-accounts">
                 <Button variant="secondary" size="sm">
-                  Manage Inboxes
+                  Manage Mailboxes
                 </Button>
               </Link>
             </div>
