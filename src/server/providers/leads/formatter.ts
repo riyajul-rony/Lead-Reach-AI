@@ -1,5 +1,6 @@
 import { formatSocialUrl, normalizeAndRankLeadEmails } from "./enrichment";
 import { normalizeMetaAdStartDateIso } from "@/lib/meta-ads-date";
+import { cleanMetaAdUrl, hasUnresolvedTemplatePlaceholder } from "@/lib/meta-ads-url";
 
 /**
  * Standardizes raw database lead records into the 18-attribute comprehensive structure
@@ -71,6 +72,19 @@ export function formatLeadRecord(r: any, locationHint = "") {
     ? r.extra.manager_socials
     : [];
 
+  const rawWebsite = r.website || prof?.company_website || undefined;
+  const isMetaLead = Boolean(
+    r.source === "meta_ads" || r.extra?.source === "meta_ads" || r.extra?.meta_page_id
+  );
+  const cleanedMetaWebsite =
+    rawWebsite && (isMetaLead || hasUnresolvedTemplatePlaceholder(rawWebsite))
+      ? cleanMetaAdUrl(rawWebsite)
+      : null;
+  const resolvedWebsite =
+    isMetaLead || hasUnresolvedTemplatePlaceholder(rawWebsite)
+      ? cleanedMetaWebsite?.cleanUrl
+      : rawWebsite;
+
   return {
     id: r.id || undefined,
     search_id: r.search_id || undefined,
@@ -83,7 +97,7 @@ export function formatLeadRecord(r: any, locationHint = "") {
     additional_emails: ranked.additionalEmails,
     company_emails: companyEmails,
     company_phones: companyPhones,
-    company_website: r.website || prof?.company_website || undefined,
+    company_website: resolvedWebsite,
     company_facebook: formatSocialUrl(prof?.company_facebook || r.facebook_url, "facebook"),
     company_instagram: formatSocialUrl(prof?.company_instagram || r.instagram_url, "instagram"),
     company_linkedin: formatSocialUrl(prof?.company_linkedin || r.linkedin_url, "linkedin"),
@@ -107,7 +121,7 @@ export function formatLeadRecord(r: any, locationHint = "") {
 
     // Aliases
     phone: phone || undefined,
-    website: r.website || undefined,
+    website: isMetaLead || hasUnresolvedTemplatePlaceholder(r.website) ? cleanedMetaWebsite?.cleanUrl : r.website || undefined,
     rating: r.rating ? Number(r.rating) : undefined,
     facebook_url: formatSocialUrl(prof?.company_facebook || r.facebook_url, "facebook"),
     instagram_url: formatSocialUrl(prof?.company_instagram || r.instagram_url, "instagram"),

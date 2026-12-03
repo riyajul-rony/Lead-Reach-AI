@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { logger } from "@/server/logger";
 import {
+  cleanMetaAdUrl,
+  hasUnresolvedTemplatePlaceholder,
+} from "@/lib/meta-ads-url";
+import { formatLeadRecord } from "@/server/providers/leads/formatter";
+import {
   parseMetaAdStartDate,
   computeMetaAdRunningDays,
   formatMetaAdStartDate,
@@ -431,6 +436,106 @@ describe("Meta Ads Library Adapter", () => {
       };
       expect(formatMetaAdStartDate(resolveLeadStartDateRaw(legacySecondsStored), fixedNow)).toBe("11/18/2026");
       expect(resolveLeadRunningDays(legacySecondsStored, fixedNow)).toBe(15);
+    });
+  });
+
+  describe("Prompt 07 — Clean Meta Ads Website / Landing Page URLs", () => {
+    it("strips {{...}} and encoded template query params and tracking params while preserving clean params", () => {
+      const cleaned = cleanMetaAdUrl(
+        "https://www.dhakagym.com/membership?plan=pro&utm_source=meta&utm_campaign={{campaign.name}}&ad_name=%7B%7Bad.name%7D%7D&fbclid=IwAR123"
+      );
+
+      expect(cleaned).toEqual({
+        cleanUrl: "https://www.dhakagym.com/membership?plan=pro",
+        domain: "dhakagym.com",
+      });
+      expect(hasUnresolvedTemplatePlaceholder(cleaned?.cleanUrl)).toBe(false);
+    });
+
+    it("falls back to clean path prefix before a placeholder path segment and drops mangled parts", () => {
+      expect(cleanMetaAdUrl("https://dhakagym.com/promo/{{ad.name}}/step2?fbclid=1")).toEqual({
+        cleanUrl: "https://dhakagym.com/promo",
+        domain: "dhakagym.com",
+      });
+      expect(cleanMetaAdUrl("https://dhakagym.com/{{ad.name}}/join")).toEqual({
+        cleanUrl: "https://dhakagym.com",
+        domain: "dhakagym.com",
+      });
+    });
+
+    it("returns null for invalid URLs, placeholder hosts, or disallowed social/shortener hosts", () => {
+      expect(cleanMetaAdUrl("https://{{domain}}.com/join")).toBeNull();
+      expect(cleanMetaAdUrl("not-a-valid-url")).toBeNull();
+      expect(cleanMetaAdUrl("https://facebook.com/dhakagym?utm_source=fb")).toBeNull();
+      expect(cleanMetaAdUrl("https://bit.ly/3abcxyz")).toBeNull();
+      expect(cleanMetaAdUrl("javascript:alert(1)")).toBeNull();
+      expect(extractDomainFromUrl("https://{{domain}}.com/join")).toBeUndefined();
+    });
+
+    it("cleans landingUrl and landingDomain inside groupAdsByAdvertiser", () => {
+      const grouped = groupAdsByAdvertiser(
+        [
+          {
+            pageId: "p-clean-1",
+            pageName: "FitZone Gym Dhaka",
+            isActive: true,
+            snapshot: {
+              title: "Best Gym in Dhaka",
+              link_url:
+                "https://fitzone.com.bd/offers/{{ad.name}}?utm_source=fb&utm_medium={{placement}}&fbclid=xyz",
+              body: { text: "Join FitZone Gym today" },
+            },
+          },
+          {
+            pageId: "p-bad-host",
+            pageName: "Broken Host Gym",
+            isActive: true,
+            snapshot: {
+              title: "Broken Link Gym",
+              link_url: "https://{{site.domain}}/offer?utm_source=meta",
+              body: { text: "Fitness club" },
+            },
+          },
+        ],
+        "Gym, Bangladesh",
+        "BD",
+        false
+      );
+
+      expect(grouped).toHaveLength(2);
+      const validAdv = grouped.find((g) => g.pageId === "p-clean-1");
+      const badAdv = grouped.find((g) => g.pageId === "p-bad-host");
+
+      expect(validAdv?.landingUrl).toBe("https://fitzone.com.bd/offers");
+      expect(validAdv?.landingDomain).toBe("fitzone.com.bd");
+      expect(validAdv?.ads[0]?.landingUrl).toBe("https://fitzone.com.bd/offers");
+      expect(badAdv?.landingUrl).toBeUndefined();
+      expect(badAdv?.landingDomain).toBeUndefined();
+      expect(badAdv?.ads[0]?.landingUrl).toBeUndefined();
+    });
+
+    it("sanitizes stored Meta Ads placeholder URLs in formatLeadRecord", () => {
+      const cleanedStored = formatLeadRecord({
+        id: "lead-clean-1",
+        source: "meta_ads",
+        company_name: "Iron Pulse Gym",
+        website: "https://ironpulse.com/trial?utm_campaign={{campaign.name}}&fbclid=999",
+        extra: { source: "meta_ads" },
+      });
+
+      expect(cleanedStored.website).toBe("https://ironpulse.com/trial");
+      expect(cleanedStored.company_website).toBe("https://ironpulse.com/trial");
+
+      const invalidStored = formatLeadRecord({
+        id: "lead-bad-1",
+        source: "meta_ads",
+        company_name: "Broken Placeholder Gym",
+        website: "https://{{placeholder.host}}/signup",
+        extra: { source: "meta_ads" },
+      });
+
+      expect(invalidStored.website).toBeUndefined();
+      expect(invalidStored.company_website).toBeUndefined();
     });
   });
 });

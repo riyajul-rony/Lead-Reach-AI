@@ -8,6 +8,7 @@ import {
   normalizeMetaAdStartDateIso,
   parseMetaAdStartDate,
 } from "@/lib/meta-ads-date";
+import { cleanMetaAdUrl } from "@/lib/meta-ads-url";
 
 export interface MetaAdsSearchOptions {
   keyword: string;
@@ -402,36 +403,7 @@ export function buildMetaAdsLibraryUrl(keyword: string, country: string, activeO
  * so they are not treated as independent corporate websites.
  */
 export function extractDomainFromUrl(url?: string): string | undefined {
-  if (!url) return undefined;
-  try {
-    const cleanUrl = url.trim();
-    if (!cleanUrl) return undefined;
-    const parsed = new URL(cleanUrl.startsWith("http") ? cleanUrl : `https://${cleanUrl}`);
-    const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
-    
-    // Disallow social and link shortener domains as corporate websites
-    const disallowedHosts = [
-      "facebook.com",
-      "instagram.com",
-      "wa.me",
-      "whatsapp.com",
-      "m.me",
-      "messenger.com",
-      "bit.ly",
-      "linktr.ee",
-      "t.me",
-      "telegram.me",
-      "threads.net",
-    ];
-
-    if (disallowedHosts.some((d) => host === d || host.endsWith(`.${d}`))) {
-      return undefined;
-    }
-
-    return host;
-  } catch {
-    return undefined;
-  }
+  return cleanMetaAdUrl(url)?.domain;
 }
 
 /**
@@ -519,8 +491,9 @@ export function groupAdsByAdvertiser(
 
     const rawLandingStr = typeof rawLanding === "string" ? rawLanding.trim() : undefined;
     const rawCaption = typeof ad.snapshot?.caption === "string" ? ad.snapshot.caption.trim() : undefined;
-    const cleanDomain = extractDomainFromUrl(rawLandingStr) || extractDomainFromUrl(rawCaption);
-    const landing = cleanDomain ? (rawLandingStr || rawCaption) : undefined;
+    const cleanedLanding = cleanMetaAdUrl(rawLandingStr) || cleanMetaAdUrl(rawCaption);
+    const cleanDomain = cleanedLanding?.domain;
+    const landing = cleanedLanding?.cleanUrl;
     const rawLandingCandidates = [rawLandingStr, rawCaption].filter((v): v is string => Boolean(v));
 
     // Extract platforms
