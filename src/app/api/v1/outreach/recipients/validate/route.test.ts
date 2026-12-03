@@ -104,4 +104,44 @@ describe("Phase 6c Item 2 (BUG-016): POST /api/v1/outreach/recipients/validate",
     });
     expect(json.data.validRecipients[0].vars?.timezone).toBe("America/New_York");
   });
+
+  it("normalizes lowercase/uppercase LinkedIn lead names for recipient validation & first_name merge tags", async () => {
+    const liSearchId = `search-li-${Date.now()}`;
+    await db.leads.create({
+      data: {
+        id: `lead-li-case-${Date.now()}`,
+        user_id: userId,
+        search_id: liSearchId,
+        dedupe_key: `dk-li-${Date.now()}`,
+        company_name: "Global Co",
+        email: "suzanne@globalco.com",
+        source: "linkedin",
+        status: "new",
+        extra: {
+          founder_name: "suzanne clements",
+        },
+      },
+    });
+
+    const req = new NextRequest("http://localhost:3000/api/v1/outreach/recipients/validate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        source: "leads",
+        searchId: liSearchId,
+        onlyWithEmail: true,
+      }),
+    });
+
+    const res = await POST(req);
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json.data.validRecipients[0]).toMatchObject({
+      email: "suzanne@globalco.com",
+      name: "Suzanne Clements",
+      first_name: "Suzanne",
+      last_name: "Clements",
+    });
+  });
 });

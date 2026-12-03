@@ -12,6 +12,7 @@ import { scrapeFullCompanyProfile, formatSocialUrl, normalizeAndRankLeadEmails }
 import { normalizeIanaTimezone } from "@/server/email/timezone";
 import { trackUsageIncrement } from "@/server/billing/usage-tracker";
 import { TrialExpiredError, getTrialStatus } from "@/server/billing/trial";
+import { normalizePersonName } from "@/lib/person-name";
 import type { RawLead } from "@/server/providers/leads/types";
 
 /**
@@ -489,6 +490,25 @@ export async function executeLeadSearch(
       );
       const emailSource = email ? (foundViaWebScrape ? "web_scrape" : source) : null;
 
+      const rawFounderName = profile?.founder_name || raw.extra?.founder_name || raw.operator || null;
+      const rawManagerName = profile?.manager_name || raw.extra?.manager_name || null;
+      const normalizedFounderName =
+        source === "linkedin" && rawFounderName
+          ? normalizePersonName(rawFounderName)
+          : rawFounderName;
+      const normalizedManagerName =
+        source === "linkedin" && rawManagerName
+          ? normalizePersonName(rawManagerName)
+          : rawManagerName;
+      const normalizedDecisionMakers =
+        source === "linkedin" && Array.isArray(raw.extra?.decision_makers)
+          ? raw.extra.decision_makers.map((dm: any) =>
+              dm && typeof dm === "object"
+                ? { ...dm, name: dm.name ? normalizePersonName(dm.name) : dm.name }
+                : dm
+            )
+          : raw.extra?.decision_makers;
+
       try {
         const lead = await db.leads.create({
           data: {
@@ -518,11 +538,12 @@ export async function executeLeadSearch(
             linkedin_url: linkedinUrl || null,
             extra: {
               ...(raw.extra || {}),
-              founder_name: profile?.founder_name || raw.extra?.founder_name || raw.operator || null,
+              ...(normalizedDecisionMakers ? { decision_makers: normalizedDecisionMakers } : {}),
+              founder_name: normalizedFounderName,
               founder_email: founderEmail || raw.extra?.founder_email || null,
               founder_phones: profile?.founder_phones || raw.extra?.founder_phones || [],
               founder_socials: profile?.founder_socials || raw.extra?.founder_socials || [],
-              manager_name: profile?.manager_name || raw.extra?.manager_name || null,
+              manager_name: normalizedManagerName,
               manager_email: managerEmail || raw.extra?.manager_email || null,
               manager_phones: profile?.manager_phones || raw.extra?.manager_phones || [],
               manager_socials: profile?.manager_socials || raw.extra?.manager_socials || [],

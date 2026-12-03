@@ -226,5 +226,31 @@ describe("b2b-leads.adapter.ts (AgenticData Apollo Replacement)", () => {
       expect(result.allLeads[0].phoneRaw).toBe("+12076538303");
       expect((result.allLeads[0].extra as any)?.provider).toContain("AgenticData");
     });
+
+    it("normalizes lowercase and uppercase LinkedIn person names when grouping & returning RawLead", () => {
+      const grouped = groupPersonLeadsByCompany([
+        {
+          full_name: "suzanne clements",
+          title: "Founder",
+          company: "CaseCorp",
+          website: "casecorp.io",
+          email: "suzanne@casecorp.io",
+        },
+        {
+          first_name: "JOHN",
+          last_name: "MCDONALD",
+          title: "VP Sales",
+          company: "CaseCorp",
+          website: "casecorp.io",
+          email: "john@casecorp.io",
+        },
+      ]);
+
+      expect(grouped).toHaveLength(1);
+      expect(grouped[0].decision_makers.map((dm) => dm.name)).toEqual([
+        "Suzanne Clements",
+        "John McDonald",
+      ]);
+    });
   });
 });

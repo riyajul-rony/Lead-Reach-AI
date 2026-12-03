@@ -3,6 +3,7 @@ import { getApifySettings } from "./config";
 import { withApifyKeyPool } from "./pool-service";
 import type { RawLead } from "../types";
 import { logger } from "@/server/logger";
+import { normalizePersonName } from "@/lib/person-name";
 
 export const DEFAULT_B2B_ACTOR_ID =
   "disarming_screw-owner/1-2-000-leads-apollo-scraper-replacement-b2b-b2c-leads";
@@ -390,13 +391,14 @@ export function groupPersonLeadsByCompany(
     ).trim();
     if (!companyName) continue;
 
-    const fullName = String(
+    const rawFullName = String(
       item.full_name ||
       item.fullName ||
       item.name ||
       [item.first_name || item.firstName, item.last_name || item.lastName].filter(Boolean).join(" ") ||
       ""
     ).trim();
+    const fullName = normalizePersonName(rawFullName);
 
     const title = String(item.title || item.job_title || item.jobTitle || item.headline || "").trim();
     const domain = item.website || item.company_domain || item.companyDomain || item.company_website || undefined;
@@ -578,13 +580,14 @@ export async function searchB2BLeadsApify(
       .filter(Boolean)
       .map((item) => {
         const companyName = String(item.company || item.company_name || item.companyName || "").trim();
-        const fullName = String(
+        const rawFullName = String(
           item.full_name ||
           item.fullName ||
           item.name ||
           [item.first_name || item.firstName, item.last_name || item.lastName].filter(Boolean).join(" ") ||
           ""
         ).trim();
+        const fullName = normalizePersonName(rawFullName);
         const title = String(item.title || item.job_title || item.jobTitle || item.headline || "").trim();
         const domain = item.website || item.company_domain || item.companyDomain || undefined;
         const email = item.email || item.personal_email || item.businessEmail || undefined;

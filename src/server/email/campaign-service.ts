@@ -21,6 +21,7 @@ import {
   validateVariantInputs,
   getCampaignVariantStats,
 } from "@/server/email/variant-service";
+import { extractPersonFirstName, normalizePersonName } from "@/lib/person-name";
 
 export interface RecipientInput {
   email: string;
@@ -334,23 +335,57 @@ export async function createOutreachCampaign(userId: string, input: CreateCampai
     }
   }
 
+  // Lookup linked LinkedIn lead IDs so their recipient names and first_name merge tags are normalized
+  const candidateLeadIds = Array.from(
+    new Set(validRecipients.map((r) => r.lead_id).filter((id): id is string => Boolean(id)))
+  );
+  const linkedInLeadIds = new Set<string>();
+  if (candidateLeadIds.length > 0 && typeof (db as any).leads?.findMany === "function") {
+    try {
+      const liRows = await db.leads.findMany({
+        where: {
+          id: { in: candidateLeadIds },
+          user_id: userId,
+          source: "linkedin",
+        },
+        select: { id: true },
+      });
+      for (const row of liRows) {
+        if (row?.id) linkedInLeadIds.add(row.id);
+      }
+    } catch {
+      // Fall back cleanly in tests or minimal mocks
+    }
+  }
+
   // Pre-assign accounts in round-robin and insert recipients with unguessable tokens
   const recipientRecords = validRecipients.map((rec, idx) => {
     const assignedAccountId = assignedAccountList[idx] || validAccountIds[idx % validAccountIds.length];
     const unguessableToken = randomBytes(16).toString("hex");
+    const isLinkedInRec = Boolean(rec.lead_id && linkedInLeadIds.has(rec.lead_id));
+    const normalizedRecName =
+      rec.name && isLinkedInRec ? normalizePersonName(rec.name) : rec.name || "";
+    const mergedVars = { ...(rec.vars || {}) };
+    if (isLinkedInRec && typeof mergedVars.first_name === "string" && mergedVars.first_name.trim()) {
+      mergedVars.first_name = extractPersonFirstName(mergedVars.first_name);
+    }
 
     return {
       user_id: userId,
       campaign_id: campaign.id,
       lead_id: rec.lead_id || null,
       email: rec.email,
-      name: rec.name || null,
+      name: normalizedRecName || null,
       company: rec.company || null,
       vars: {
-        first_name: rec.name ? rec.name.split(" ")[0] : "",
+        first_name: normalizedRecName
+          ? isLinkedInRec
+            ? extractPersonFirstName(normalizedRecName)
+            : normalizedRecName.split(" ")[0]
+          : "",
         company_name: rec.company || "",
         website: rec.website || "",
-        ...(rec.vars || {}),
+        ...mergedVars,
       },
       assigned_account_id: assignedAccountId,
       status: "queued",

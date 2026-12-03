@@ -3,10 +3,12 @@ import type { Prisma } from "@/generated/prisma/client";
 import { getSessionUser } from "@/server/auth/session";
 import { db, scoped } from "@/server/db";
 import { validateAndNormalizeRecipients, ColumnMapping } from "@/server/email/recipient-importer";
+import { normalizePersonName } from "@/lib/person-name";
 import { z } from "zod";
 
 const LEAD_VALIDATE_SELECT = {
   id: true,
+  source: true,
   email: true,
   company_name: true,
   phone: true,
@@ -85,18 +87,20 @@ export async function POST(req: NextRequest) {
 
     const leadRows = filteredLeads.map((l: any) => {
       const extra = l.extra && typeof l.extra === "object" ? l.extra : {};
+      const isLinkedIn = l.source === "linkedin";
+      const normalizeIfLinkedIn = (val: unknown) => {
+        if (typeof val !== "string") return "";
+        return isLinkedIn ? normalizePersonName(val) : val;
+      };
       return {
         email: l.email || "",
-        first_name: typeof extra.first_name === "string" ? extra.first_name : "",
-        last_name: typeof extra.last_name === "string" ? extra.last_name : "",
+        first_name: normalizeIfLinkedIn(extra.first_name),
+        last_name: normalizeIfLinkedIn(extra.last_name),
         full_name:
-          typeof extra.full_name === "string"
-            ? extra.full_name
-            : typeof extra.founder_name === "string"
-              ? extra.founder_name
-              : typeof extra.manager_name === "string"
-                ? extra.manager_name
-                : "",
+          normalizeIfLinkedIn(extra.full_name) ||
+          normalizeIfLinkedIn(extra.founder_name) ||
+          normalizeIfLinkedIn(extra.manager_name) ||
+          "",
         job_title: typeof extra.job_title === "string" ? extra.job_title : "",
         company: l.company_name || "",
         website: l.website || "",

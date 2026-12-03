@@ -2,6 +2,7 @@
  * Universal export formatters and utilities for Lead Reach AI Leads
  * Supports RFC-4180 CSV with UTF-8 BOM, plain TSV, and rich HTML clipboard tables.
  */
+import { normalizePersonName } from "@/lib/person-name";
 
 export const STANDARD_EXPORT_HEADERS = [
   // 1-10 Company Info
@@ -151,8 +152,17 @@ export function formatLeadRowForExport(l: any): (string | number | undefined | n
     ? l.extra.decision_makers
     : [];
 
+  const isLinkedInLead = Boolean(
+    l.source === "linkedin" || l.extra?.source === "linkedin" || dms.length > 0
+  );
+  const formatMaybeLinkedInName = (raw?: string | null) =>
+    raw && isLinkedInLead ? normalizePersonName(raw) : raw;
+
   const formattedDms = dms
-    .map((dm: any) => `${dm.name} (${dm.title})${dm.profileUrl ? ` - ${dm.profileUrl}` : ""}`)
+    .map(
+      (dm: any) =>
+        `${formatMaybeLinkedInName(dm.name) || dm.name} (${dm.title})${dm.profileUrl ? ` - ${dm.profileUrl}` : ""}`
+    )
     .join("; ");
 
   // Collect all company emails (DB primary + secondary + formatted array) and dedupe case-insensitively
@@ -196,12 +206,12 @@ export function formatLeadRowForExport(l: any): (string | number | undefined | n
     l.company_youtube,
     l.company_location || l.address || l.city,
     // 11-14 Founder Info
-    l.founder_name || l.extra?.founder_name,
+    formatMaybeLinkedInName(l.founder_name || l.extra?.founder_name),
     l.founder_emails || (l.extra?.founder_email ? [l.extra.founder_email] : []),
     l.founder_phones || l.extra?.founder_phones || [],
     l.founder_socials || l.extra?.founder_socials || [],
     // 15-18 Manager Info
-    l.manager_name || l.extra?.manager_name,
+    formatMaybeLinkedInName(l.manager_name || l.extra?.manager_name),
     l.manager_emails || (l.extra?.manager_email ? [l.extra.manager_email] : []),
     l.manager_phones || l.extra?.manager_phones || [],
     l.manager_socials || l.extra?.manager_socials || [],

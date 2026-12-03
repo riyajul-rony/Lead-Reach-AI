@@ -41,6 +41,7 @@ import {
   resolveLeadStartDateRaw,
 } from "@/lib/meta-ads-date";
 import { cleanMetaAdUrl } from "@/lib/meta-ads-url";
+import { normalizePersonName } from "@/lib/person-name";
 
 function GoogleSheetsIcon({ className = "w-4 h-4" }: { className?: string }) {
   return (
@@ -2667,7 +2668,8 @@ export function LiveLeadsFinder({
                         {/* Decision Makers List */}
                         <div className="space-y-1.5 pt-0.5">
                           {group.leads.map((dmLead, dmIdx) => {
-                            const name = dmLead.founder_name || dmLead.decision_makers?.[0]?.name || "Executive";
+                            const rawDmName = dmLead.founder_name || dmLead.decision_makers?.[0]?.name || "Executive";
+                            const name = normalizePersonName(rawDmName) || "Executive";
                             const title = dmLead.extra?.job_title || dmLead.decision_makers?.[0]?.title || "Leader";
                             const linkedin = dmLead.extra?.linkedin_profile_url || dmLead.decision_makers?.[0]?.profileUrl;
                             return (
@@ -2978,7 +2980,8 @@ export function LiveLeadsFinder({
                   }
 
                   if (isLinkedIn) {
-                    const personName = l.founder_name || l.decision_makers?.[0]?.name || "Decision Maker";
+                    const rawPersonName = l.founder_name || l.decision_makers?.[0]?.name || "Decision Maker";
+                    const personName = normalizePersonName(rawPersonName) || "Decision Maker";
                     const jobTitle = l.extra?.job_title || l.decision_makers?.[0]?.title || "Executive";
                     const seniority = l.extra?.seniority || "Founder/CXO";
                     const linkedinUrl = l.extra?.linkedin_profile_url || l.decision_makers?.[0]?.profileUrl;
@@ -3304,16 +3307,18 @@ export function LiveLeadsFinder({
                             {((l.decision_makers && l.decision_makers.length > 0)
                               ? l.decision_makers
                               : l.extra?.decision_makers || []
-                            ).map((dm: any, idx: number) => (
+                            ).map((dm: any, idx: number) => {
+                              const dmDisplayName = isLinkedIn && dm?.name ? normalizePersonName(dm.name) : dm?.name;
+                              return (
                               <div
                                 key={idx}
                                 className="p-1.5 rounded-lg bg-surface-2/80 border border-border/80 text-xs flex items-center justify-between gap-1.5"
-                                title={`${dm.name} - ${dm.title}`}
+                                title={`${dmDisplayName} - ${dm.title}`}
                               >
                                 <div className="min-w-0 flex items-center gap-1.5 truncate">
                                   <User size={11} className="shrink-0 text-brand" />
                                   <div className="truncate">
-                                    <div className="font-semibold text-fg text-[11px] truncate">{dm.name}</div>
+                                    <div className="font-semibold text-fg text-[11px] truncate">{dmDisplayName}</div>
                                     <div className="text-[10px] text-muted truncate">{dm.title}</div>
                                   </div>
                                 </div>
@@ -3329,7 +3334,8 @@ export function LiveLeadsFinder({
                                   </a>
                                 )}
                               </div>
-                            ))}
+                            );
+                            })}
                           </div>
                         ) : (
                           <>
@@ -3922,7 +3928,7 @@ export function LiveLeadsFinder({
                   </div>
 
                   <h3 className="text-xl font-bold text-fg mt-1 truncate">
-                    {selectedLead.founder_name || selectedLead.decision_makers?.[0]?.name || "Decision Maker"}
+                    {normalizePersonName(selectedLead.founder_name || selectedLead.decision_makers?.[0]?.name) || "Decision Maker"}
                   </h3>
 
                   <p className="text-xs text-brand font-medium mt-0.5">
@@ -4237,13 +4243,15 @@ export function LiveLeadsFinder({
                     {((selectedLead.decision_makers && selectedLead.decision_makers.length > 0)
                       ? selectedLead.decision_makers
                       : selectedLead.extra?.decision_makers || []
-                    ).map((dm: any, idx: number) => (
+                    ).map((dm: any, idx: number) => {
+                      const dmDisplayName = isLinkedIn && dm?.name ? normalizePersonName(dm.name) : dm?.name;
+                      return (
                       <div
                         key={idx}
                         className="p-2.5 rounded-xl bg-surface border border-border flex items-center justify-between gap-2 shadow-xs"
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="font-bold text-fg text-xs truncate">{dm.name}</div>
+                          <div className="font-bold text-fg text-xs truncate">{dmDisplayName}</div>
                           <div className="text-[11px] text-brand truncate font-medium">{dm.title}</div>
                           {dm.email && (
                             <div className="text-[10px] text-emerald-400 font-mono truncate flex items-center gap-1 mt-0.5">
@@ -4270,7 +4278,8 @@ export function LiveLeadsFinder({
                           </a>
                         )}
                       </div>
-                    ))}
+                    );
+                    })}
                   </div>
                 ) : (
                   <p className="text-muted text-xs italic">
@@ -4397,7 +4406,11 @@ export function LiveLeadsFinder({
                 <div>
                   <span className="text-muted block text-[11px]">11. Founder Name</span>
                   <span className="font-semibold text-fg">
-                    {selectedLead.founder_name || <span className="text-muted italic font-normal">Not Available</span>}
+                    {(isLinkedIn
+                      ? normalizePersonName(selectedLead.founder_name)
+                      : selectedLead.founder_name) || (
+                      <span className="text-muted italic font-normal">Not Available</span>
+                    )}
                   </span>
                 </div>
                 <div>

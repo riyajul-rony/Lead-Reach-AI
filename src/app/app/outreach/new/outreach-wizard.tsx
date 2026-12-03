@@ -50,6 +50,7 @@ import {
   formatSendingScheduleSummary,
   SENDING_WINDOW_DAY_OPTIONS,
 } from "@/lib/sending-window";
+import { extractPersonFirstName } from "@/lib/person-name";
 
 interface EmailAccountItem {
   id: string;
@@ -460,7 +461,7 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
 
   const previewVars = useMemo(
     () => ({
-      first_name: sampleRecipient.name ? String(sampleRecipient.name).split(" ")[0] : "there",
+      first_name: sampleRecipient.name ? extractPersonFirstName(String(sampleRecipient.name)) || "there" : "there",
       company_name: sampleRecipient.company || "your business",
       website: sampleRecipient.website || "your website",
       city: (sampleRecipient as any).city || "",
@@ -735,7 +736,7 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
           subject: subjectTemplate,
           body: bodyTemplate,
           sampleData: {
-            first_name: sampleRecipient.name?.split(" ")[0] || "Sarah",
+            first_name: sampleRecipient.name ? extractPersonFirstName(String(sampleRecipient.name)) || "Sarah" : "Sarah",
             company_name: sampleRecipient.company || "Acme Dental",
             website: sampleRecipient.website || "acmedental.com",
             city: (sampleRecipient as any).city || "",
