@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/server/auth/session";
 import {
   deleteEmailAccount,
+  deriveImapFromSmtp,
   getDecryptedAccountCredentials,
   sanitizeAccount,
   updateEmailAccount,
@@ -9,7 +10,6 @@ import {
   testImapConnection,
 } from "@/server/email/account-service";
 import { db } from "@/server/db";
-import { ensureFreshGoogleAccessToken } from "@/server/email/google-oauth";
 
 export async function GET(
   _req: NextRequest,
@@ -51,7 +51,69 @@ export async function PATCH(
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
 
+  if (body?.provider === "gmail_api") {
+    return NextResponse.json(
+      { error: "Google OAuth mailbox connections are disabled. Connect using an App Password over SMTP and IMAP." },
+      { status: 400 }
+    );
+  }
+
   try {
+    if (body?.validate_before_save) {
+      const existing = await getDecryptedAccountCredentials(id);
+      if (!existing || existing.user_id !== session.user.id) {
+        return NextResponse.json({ error: "Account not found" }, { status: 404 });
+      }
+      const smtpHost = (body.smtp_host ?? existing.smtp_host ?? "").trim();
+      const smtpPort = Number(body.smtp_port ?? existing.smtp_port ?? 587);
+      const smtpSecurity = body.smtp_security ?? existing.smtp_security ?? "tls";
+      const smtpUsername = (body.smtp_username ?? existing.smtp_username ?? existing.from_email ?? "").trim();
+      const smtpPassword = body.smtp_password ?? existing.smtp_password ?? "";
+
+      const derivedImap = smtpHost ? deriveImapFromSmtp(smtpHost) : { host: "", port: 993, security: "ssl" as const };
+      const imapHost = (body.imap_host ?? existing.imap_host ?? derivedImap.host).trim();
+      const imapPort = Number(body.imap_port ?? existing.imap_port ?? derivedImap.port);
+      const imapSecurity = body.imap_security ?? existing.imap_security ?? derivedImap.security;
+      const imapUsername = (body.imap_username ?? existing.imap_username ?? smtpUsername).trim();
+      const imapPassword = body.imap_password ?? body.smtp_password ?? existing.imap_password ?? smtpPassword;
+
+      const [smtpCheck, imapCheck] = await Promise.all([
+        testSmtpConnection({
+          host: smtpHost,
+          port: smtpPort,
+          security: smtpSecurity,
+          username: smtpUsername,
+          password: smtpPassword,
+        }),
+        testImapConnection({
+          host: imapHost,
+          port: imapPort,
+          security: imapSecurity,
+          username: imapUsername,
+          password: imapPassword,
+        }),
+      ]);
+
+      if (!smtpCheck.ok) {
+        return NextResponse.json(
+          {
+            error: `SMTP Check Failed: ${smtpCheck.error}`,
+            data: { smtp: smtpCheck, imap: imapCheck },
+          },
+          { status: 400 }
+        );
+      }
+      if (!imapCheck.ok) {
+        return NextResponse.json(
+          {
+            error: `IMAP Check Failed: ${imapCheck.error}`,
+            data: { smtp: smtpCheck, imap: imapCheck },
+          },
+          { status: 400 }
+        );
+      }
+    }
+
     const updated = await updateEmailAccount(session.user.id, id, body);
     return NextResponse.json({ data: updated });
   } catch (err: any) {
@@ -109,24 +171,13 @@ export async function POST(
   }
 
   if (acc.provider === "gmail_api") {
-    try {
-      await ensureFreshGoogleAccessToken(id);
-      return NextResponse.json({
-        data: {
-          smtp: { ok: true, message: "Google Gmail API token is valid & ready to dispatch." },
-          imap: { ok: true, message: "Google OAuth connected." },
-          allOk: true,
-        },
-      });
-    } catch (gErr: any) {
-      return NextResponse.json({
-        data: {
-          smtp: { ok: false, error: gErr.message || "Google authorization expired" },
-          imap: { ok: false, error: "Reconnect needed" },
-          allOk: false,
-        },
-      });
-    }
+    return NextResponse.json({
+      data: {
+        smtp: { ok: false, error: "Reconnect with App Password" },
+        imap: { ok: false, error: "Reconnect with App Password" },
+        allOk: false,
+      },
+    });
   }
 
   const smtpResult = await testSmtpConnection({

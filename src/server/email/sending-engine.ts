@@ -4,7 +4,6 @@ import { db } from "@/server/db";
 import { logger } from "@/server/logger";
 import { decrypt } from "@/server/crypto";
 import { getDecryptedAccountCredentials, getEffectiveAccountDailyLimit } from "@/server/email/account-service";
-import { ensureFreshGoogleAccessToken, sendViaGmailApi } from "@/server/email/google-oauth";
 import { getUserApiKey } from "@/server/api-keys/service";
 import { renderEmailTemplate, resolveSpintax } from "@/server/email/template-renderer";
 import { generateOutreachEmail } from "@/server/ai/outreach-generator";
@@ -256,16 +255,29 @@ export async function selectAvailableAccountForCampaign(campaignId: string, user
     accountIds = (campaign?.source_ref as any)?.sender_account_ids || [];
   }
 
-  const whereClause: any = { user_id: userId, status: "active" };
+  const whereClause: any = { user_id: userId };
   if (accountIds.length > 0) {
     whereClause.id = { in: accountIds };
   }
 
-  const candidateAccounts = await db.email_accounts.findMany({
+  const allAccounts = await db.email_accounts.findMany({
     where: whereClause,
   });
 
+  const candidateAccounts = allAccounts.filter(
+    (a: any) => a.status === "active" && a.provider !== "gmail_api"
+  );
+
   if (candidateAccounts.length === 0) {
+    const hasLegacyOAuth = allAccounts.some((a: any) => a.provider === "gmail_api");
+    if (hasLegacyOAuth) {
+      return {
+        account: null,
+        throttled: true,
+        needsReconnect: true,
+        reason: "Mailbox needs reconnect",
+      };
+    }
     return { account: null, throttled: false, reason: "No active sender accounts found for campaign" };
   }
 
@@ -398,58 +410,43 @@ export async function dispatchEmailTransport(
   }
 
   if (account.provider === "gmail_api") {
-    const accessToken = await ensureFreshGoogleAccessToken(account.id);
-    const fromAddr = formatFromHeader(account);
+    throw new Error("Mailbox needs reconnect: reconnect with App Password over SMTP and IMAP before sending.");
+  }
 
-    const result = await sendViaGmailApi(accessToken, {
-      from: fromAddr,
+  // SMTP transport
+  const creds = await getDecryptedAccountCredentials(account.id);
+  if (!creds || !creds.smtp_host) {
+    throw new Error("Invalid SMTP credentials for account");
+  }
+
+  const transport = nodemailer.createTransport({
+    host: creds.smtp_host,
+    port: creds.smtp_port || 587,
+    secure: creds.smtp_security === "ssl" || creds.smtp_port === 465,
+    auth: {
+      user: creds.smtp_username || account.from_email,
+      pass: creds.smtp_password,
+    },
+    connectionTimeout: 8000,
+    greetingTimeout: 6000,
+    socketTimeout: 10000,
+  });
+
+  try {
+    await transport.sendMail({
+      from: formatFromHeader(account),
       to,
       replyTo: effectiveReplyTo,
       subject,
       text,
-      html,
+      ...(html ? { html } : {}),
       messageId: explicitMessageId,
-      inReplyTo: inReplyTo || undefined,
-      references: (references || inReplyTo) || undefined,
       headers: mergedHeaders,
     });
-    return { messageId: result.messageId || explicitMessageId };
-  } else {
-    // SMTP transport
-    const creds = await getDecryptedAccountCredentials(account.id);
-    if (!creds || !creds.smtp_host) {
-      throw new Error("Invalid SMTP credentials for account");
-    }
-
-    const transport = nodemailer.createTransport({
-      host: creds.smtp_host,
-      port: creds.smtp_port || 587,
-      secure: creds.smtp_security === "ssl" || creds.smtp_port === 465,
-      auth: {
-        user: creds.smtp_username || account.from_email,
-        pass: creds.smtp_password,
-      },
-      connectionTimeout: 8000,
-      greetingTimeout: 6000,
-      socketTimeout: 10000,
-    });
-
-    try {
-      await transport.sendMail({
-        from: formatFromHeader(account),
-        to,
-        replyTo: effectiveReplyTo,
-        subject,
-        text,
-        ...(html ? { html } : {}),
-        messageId: explicitMessageId,
-        headers: mergedHeaders,
-      });
-      return { messageId: explicitMessageId };
-    } finally {
-      if (transport && typeof transport.close === "function") {
-        transport.close();
-      }
+    return { messageId: explicitMessageId };
+  } finally {
+    if (transport && typeof transport.close === "function") {
+      transport.close();
     }
   }
 }
@@ -528,10 +525,27 @@ export async function sendSingleRecipientEmail(recipientId: string) {
     });
   }
 
+  if (account && account.provider === "gmail_api") {
+    return {
+      skipped: true,
+      throttled: true,
+      needsReconnect: true,
+      reason: "Mailbox needs reconnect",
+    };
+  }
+
   if (!account || account.status !== "active") {
     const wasDeliverabilityPaused = account?.status === "paused_deliverability";
     const selection = await selectAvailableAccountForCampaign(campaign.id, recipient.user_id);
     if (!selection.account) {
+      if ((selection as any).needsReconnect) {
+        return {
+          skipped: true,
+          throttled: true,
+          needsReconnect: true,
+          reason: "Mailbox needs reconnect",
+        };
+      }
       if (wasDeliverabilityPaused && recipient.assigned_account_id) {
         await db.campaign_recipients.update({
           where: { id: recipient.id },
@@ -1017,6 +1031,7 @@ export async function recoverStuckSendingRecipients(
 
 function classifySendResultSkipReason(result: any): DispatchSkipReason {
   const reasonText = String(result?.reason || result?.error || "").toLowerCase();
+  if (result?.needsReconnect || reasonText.includes("reconnect")) return "mailbox_needs_reconnect";
   if (result?.workspacePaused) return "workspace_paused";
   if (result?.trialExpired) return "trial_expired";
   if (result?.rateLimited || reasonText.includes("rate limit")) return "account_rate_limited";
@@ -1173,6 +1188,13 @@ export async function dispatchRunningCampaigns(
         }
 
         const acc = rec.assigned_account_id ? accountMap.get(rec.assigned_account_id) : null;
+        if (acc?.provider === "gmail_api") {
+          totalThrottled++;
+          incrementSkipReason(skipReasons, "mailbox_needs_reconnect");
+          blockedCampaignIds.add(campaign.id);
+          continue;
+        }
+
         const recipientTimezone =
           normalizeIanaTimezone((rec.vars as any)?.timezone) ||
           normalizeIanaTimezone(rec.lead_id ? leadTimezoneMap.get(rec.lead_id) : null);
@@ -1206,7 +1228,7 @@ export async function dispatchRunningCampaigns(
           candidateAccounts,
           now,
           cache: accountEvalCache,
-          allowFallback: !acc || acc.status !== "active",
+          allowFallback: !acc || (acc.status !== "active" && acc.provider !== "gmail_api"),
         });
 
         if (!accountStatus.ready) {
@@ -1264,7 +1286,10 @@ export async function dispatchRunningCampaigns(
     }
   }
 
-  if (totalQueuedSeen > 0 && totalDispatched === 0 && totalScheduled === 0) {
+  const nonQuietSkipReasons = Object.keys(skipReasons).filter(
+    (k) => k !== "mailbox_needs_reconnect"
+  );
+  if (totalQueuedSeen > 0 && totalDispatched === 0 && totalScheduled === 0 && nonQuietSkipReasons.length > 0) {
     logger.info(
       {
         phase: "initial",

@@ -137,67 +137,91 @@ describe("Phase 6 Task 1: Pure Message Mode (no body injection)", () => {
     expect(mail.headers["List-Unsubscribe-Post"]).toBe("List-Unsubscribe=One-Click");
   });
 
-  it("dispatches pure text/plain RFC-2822 message (no HTML MIME part) via Gmail API", async () => {
-    const prevFetch = global.fetch;
-    global.fetch = fetchMock as any;
-    fetchMock.mockResolvedValue({
-      ok: true,
-      json: async () => ({ id: "gmail-msg-1" }),
+  it("dispatches pure text/plain message via App Password Gmail SMTP and pauses legacy gmail_api mailboxes", async () => {
+    const gmailAppAcc = await createEmailAccount(userId, {
+      label: "Pure Gmail App Password",
+      from_name: "Alex Carter",
+      from_email: "alex@gmail.com",
+      smtp_host: "smtp.gmail.com",
+      smtp_port: 587,
+      smtp_security: "tls",
+      smtp_username: "alex@gmail.com",
+      smtp_password: "abcdefghijklmnop",
+      imap_host: "imap.gmail.com",
+      imap_port: 993,
+      imap_security: "ssl",
     });
 
-    try {
-      const gmailAcc = await db.email_accounts.create({
-        data: {
-          user_id: userId,
-          provider: "gmail_api",
-          label: "Pure Gmail",
-          from_name: "Alex Carter",
-          from_email: "alex@gmail.com",
-          oauth_access_token_enc: encrypt("mock_access_token"),
-          oauth_expires_at: new Date(Date.now() + 3600 * 1000).toISOString(),
-          status: "active",
-        },
-      });
+    const camp = await createOutreachCampaign(userId, {
+      name: "Pure Gmail SMTP",
+      mode: "custom",
+      senderAccountIds: [gmailAppAcc.id],
+      recipientSource: "manual",
+      subjectTemplate: "Hello {{first_name}}",
+      bodyTemplate: "Hi {{first_name}},\n\nPure plain text check.\n\nAlex",
+      timezone: "UTC",
+      recipients: [{ email: "target@company.com", name: "Sam Lee", company: "Lee Labs" }],
+    });
 
-      const camp = await createOutreachCampaign(userId, {
-        name: "Pure Gmail RFC2822",
+    await db.outreach_campaigns.update({
+      where: { id: camp.campaign.id },
+      data: { status: "running" },
+    });
+
+    const recipient = await db.campaign_recipients.findFirst({
+      where: { campaign_id: camp.campaign.id },
+    });
+
+    const result = await sendSingleRecipientEmail(recipient.id);
+    expect(result).toHaveProperty("success", true);
+    expect(sentMailMock).toHaveBeenCalledTimes(1);
+
+    const mail = sentMailMock.mock.calls[0][0];
+    expect(normalizeLineEndings(mail.text)).toBe("Hi Sam,\n\nPure plain text check.\n\nAlex");
+    expect(mail.html).toBeUndefined();
+    expect(mail.headers["List-Unsubscribe"]).toBe(
+      `<http://localhost:3000/u/${recipient.unsubscribe_token}>`
+    );
+    expect(mail.headers["List-Unsubscribe-Post"]).toBe("List-Unsubscribe=One-Click");
+
+    // Legacy gmail_api mailbox must pause cleanly without failing
+    const legacyAcc = await db.email_accounts.create({
+      data: {
+        user_id: userId,
+        provider: "gmail_api",
+        label: "Legacy OAuth",
+        from_name: "Legacy",
+        from_email: "legacy@gmail.com",
+        status: "needs_attention",
+      },
+    });
+    const legacyCamp = await db.outreach_campaigns.create({
+      data: {
+        user_id: userId,
+        name: "Legacy Camp",
         mode: "custom",
-        senderAccountIds: [gmailAcc.id],
-        recipientSource: "manual",
-        subjectTemplate: "Hello {{first_name}}",
-        bodyTemplate: "Hi {{first_name}},\n\nPure plain text check.\n\nAlex",
+        status: "running",
         timezone: "UTC",
-        recipients: [{ email: "target@company.com", name: "Sam Lee", company: "Lee Labs" }],
-      });
-
-      await db.outreach_campaigns.update({
-        where: { id: camp.campaign.id },
-        data: { status: "running" },
-      });
-
-      const recipient = await db.campaign_recipients.findFirst({
-        where: { campaign_id: camp.campaign.id },
-      });
-
-      const result = await sendSingleRecipientEmail(recipient.id);
-      expect(result).toHaveProperty("success", true);
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-
-      const reqInit = fetchMock.mock.calls[0][1];
-      const payload = JSON.parse(reqInit.body);
-      const rawRfc2822 = Buffer.from(
-        payload.raw.replace(/-/g, "+").replace(/_/g, "/"),
-        "base64"
-      ).toString("utf8");
-
-      expect(rawRfc2822).toContain("Content-Type: text/plain; charset=utf-8");
-      expect(rawRfc2822).not.toContain("multipart/alternative");
-      expect(rawRfc2822).not.toContain("text/html");
-      expect(rawRfc2822).toContain(`List-Unsubscribe: <http://localhost:3000/u/${recipient.unsubscribe_token}>`);
-      expect(rawRfc2822).toContain("List-Unsubscribe-Post: List-Unsubscribe=One-Click");
-    } finally {
-      global.fetch = prevFetch;
-    }
+      },
+    });
+    const legacyRec = await db.campaign_recipients.create({
+      data: {
+        user_id: userId,
+        campaign_id: legacyCamp.id,
+        assigned_account_id: legacyAcc.id,
+        email: "target2@company.com",
+        status: "queued",
+        unsubscribe_token: "tok-legacy-pure-1",
+      },
+    });
+    const legacyRes = await sendSingleRecipientEmail(legacyRec.id);
+    expect(legacyRes).toMatchObject({
+      skipped: true,
+      needsReconnect: true,
+      reason: "Mailbox needs reconnect",
+    });
+    const afterRec = await db.campaign_recipients.findUnique({ where: { id: legacyRec.id } });
+    expect(afterRec?.status).toBe("queued");
   });
 
   it("sends follow-up step verbatim and renders {{business_address}} and {{unsubscribe_url}} only when placed in template", async () => {
@@ -274,22 +298,24 @@ describe("Phase 6 Task 1: Pure Message Mode (no body injection)", () => {
   it("test-send renders exact message with no [TEST PREVIEW] prefix or footer", async () => {
     await updateWorkspaceBusinessAddress(userId, "99 Howard St, Austin, TX");
 
-    const gmailAcc = await db.email_accounts.create({
-      data: {
-        user_id: userId,
-        provider: "gmail_api",
-        label: "Test Send Gmail",
-        from_name: "Alex Carter",
-        from_email: "alex@company.com",
-        oauth_access_token_enc: encrypt("tok"),
-        status: "active",
-      },
+    const smtpAcc = await createEmailAccount(userId, {
+      label: "Test Send SMTP",
+      from_name: "Alex Carter",
+      from_email: "alex@company.com",
+      smtp_host: "smtp.gmail.com",
+      smtp_port: 587,
+      smtp_security: "tls",
+      smtp_username: "alex@company.com",
+      smtp_password: "abcdefghijklmnop",
+      imap_host: "imap.gmail.com",
+      imap_port: 993,
+      imap_security: "ssl",
     });
 
     const req = new NextRequest("http://localhost:3000/api/v1/outreach/test-send", {
       method: "POST",
       body: JSON.stringify({
-        accountId: gmailAcc.id,
+        accountId: smtpAcc.id,
         toEmail: "qa@company.com",
         subject: "Quick idea for {{company_name}}",
         body: "Hi {{first_name}},\n\nExact test message.",

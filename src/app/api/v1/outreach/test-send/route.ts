@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/server/auth/session";
 import { getDecryptedAccountCredentials } from "@/server/email/account-service";
-import { ensureFreshGoogleAccessToken, sendViaGmailApi } from "@/server/email/google-oauth";
 import { renderEmailTemplate } from "@/server/email/template-renderer";
 import { resolveUserWorkspaceBusinessAddress } from "@/server/workspace/settings";
 import { formatFromHeader, resolveSenderFirstName } from "@/server/email/sender-identity";
@@ -88,40 +87,14 @@ export async function POST(req: NextRequest) {
   const renderedSubject = renderEmailTemplate(subject, renderVars, sampleUnsubscribeUrl);
   const renderedBody = renderEmailTemplate(emailBody, renderVars, sampleUnsubscribeUrl);
 
-  // Dispatch via chosen account provider as Pure Message Mode (text/plain unless user template is HTML)
+  // Dispatch via SMTP in Pure Message Mode (text/plain unless user template is HTML)
   try {
-    const isGmail = creds.provider === "gmail_api" || (creds as any).provider_id === "gmail_api";
-    if (isGmail) {
-      if (process.env.NODE_ENV === "test" || process.env.VITEST) {
-        return NextResponse.json({
-          ok: true,
-          renderedSubject,
-          renderedBody,
-          messageId: `<mock-gmail-test-${Date.now()}@leadreachai.cerkitlabs.tech>`,
-          message: `Test email sent successfully via Gmail API to ${toEmail}!`,
-        });
-      }
-
-      const accessToken = await ensureFreshGoogleAccessToken(accountId);
-      const fromAddr = formatFromHeader(creds);
-      const result = await sendViaGmailApi(accessToken, {
-        from: fromAddr,
-        to: toEmail,
-        subject: renderedSubject,
-        text: renderedBody,
-        headers: {
-          "List-Unsubscribe": `<${sampleUnsubscribeUrl}>`,
-          "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-        },
-      });
-
-      return NextResponse.json({
-        ok: true,
-        renderedSubject,
-        renderedBody,
-        messageId: result.messageId,
-        message: `Test email sent successfully via Gmail API to ${toEmail}!`,
-      });
+    const isLegacyOAuth = creds.provider === "gmail_api" || (creds as any).provider_id === "gmail_api";
+    if (isLegacyOAuth) {
+      return NextResponse.json(
+        { error: "Mailbox needs reconnect: reconnect with App Password over SMTP and IMAP before sending." },
+        { status: 400 }
+      );
     }
 
     // SMTP send - enforce external, non-loopback host

@@ -174,7 +174,10 @@ export async function runSelfWarmupTick(
   });
 
   const warmupAccounts = warmupAccountsRaw.filter(
-    (acc: any) => acc.status === "active" && Boolean(acc.warmup_enabled)
+    (acc: any) =>
+      acc.status === "active" &&
+      Boolean(acc.warmup_enabled) &&
+      acc.provider !== "gmail_api"
   );
 
   // Group strictly per user_id — accounts ONLY warm up within the same user's own pool
@@ -352,8 +355,12 @@ export async function handleIncomingWarmupEmail(
     ...(input.references || []),
   ].filter((v): v is string => Boolean(v && String(v).trim()));
 
-  // Respect warm-up toggle OFF: never auto-reply from an inbox whose warm-up is disabled or inactive
-  if (input.receivingAccount?.status !== "active" || !input.receivingAccount?.warmup_enabled) {
+  // Respect warm-up toggle OFF and skip legacy OAuth mailboxes
+  if (
+    input.receivingAccount?.provider === "gmail_api" ||
+    input.receivingAccount?.status !== "active" ||
+    !input.receivingAccount?.warmup_enabled
+  ) {
     return { handled: true, replied: false, reason: "warmup_disabled" };
   }
 
@@ -484,8 +491,8 @@ export async function listUserWarmupLogs(
     }),
     db.warmup_logs.count({ where: { user_id: userId } }),
     db.email_accounts.findMany({
-      where: { user_id: userId, status: "active", warmup_enabled: true },
-      select: { id: true, imap_host: true, imap_password_enc: true },
+      where: { user_id: userId, status: "active", warmup_enabled: true, provider: { not: "gmail_api" } },
+      select: { id: true, provider: true, imap_host: true, imap_password_enc: true },
     }),
     db.warmup_logs.count({
       where: { user_id: userId, sent_at: { gte: startOfDay }, status: { in: ["sent", "replied"] } },

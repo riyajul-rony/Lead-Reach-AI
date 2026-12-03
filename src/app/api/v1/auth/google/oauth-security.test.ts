@@ -8,7 +8,7 @@ import {
   verifyOAuthState,
 } from "@/server/auth/oauth-state";
 import { GET as googleCallbackGet } from "./callback/route";
-import { GET as outreachCallbackGet } from "./outreach/callback/route";
+import { POST as emailAccountsPost } from "../../email-accounts/route";
 import {
   exchangeGoogleCode,
   getGoogleConnectionStatus,
@@ -67,17 +67,29 @@ describe("SEC-002, SEC-003, SEC-004 Google OAuth Security", () => {
     expect(verifyOAuthState(state, nonce).valid).toBe(true);
   });
 
-  it("blocks cross-tenant mailbox injection in outreach/callback when session user != state userId", async () => {
+  it("blocks cross-tenant Google Sheets connection in google/callback when session user != state userId", async () => {
     const { state, nonce } = createOAuthState({
-      mode: "outreach",
+      mode: "connect",
       userId: "victim-user",
-      returnTo: "/app/outreach/email-accounts",
+      returnTo: "/app/leads/google_maps",
     });
 
     mockGetSessionUser.mockResolvedValueOnce({ user: { id: "attacker-user" } });
 
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ access_token: "tok", expires_in: 3600 }), { status: 200 })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ email: "attacker@gmail.com", verified_email: true, name: "Attacker" }),
+          { status: 200 }
+        )
+      );
+
     const req = new NextRequest(
-      `http://localhost:3000/api/v1/auth/google/outreach/callback?code=abc&state=${encodeURIComponent(state)}`,
+      `http://localhost:3000/api/v1/auth/google/callback?code=abc&state=${encodeURIComponent(state)}`,
       {
         headers: {
           cookie: `${OAUTH_STATE_COOKIE}=${nonce}`,
@@ -85,22 +97,35 @@ describe("SEC-002, SEC-003, SEC-004 Google OAuth Security", () => {
       }
     );
 
-    const res = await outreachCallbackGet(req);
+    const res = await googleCallbackGet(req);
     expect(res.status).toBe(307);
     expect(res.headers.get("location")).toBe("http://localhost:3000/login?error=unauthorized");
+    fetchMock.mockRestore();
   });
 
-  it("blocks unauthenticated outreach/callback even with valid state", async () => {
+  it("blocks unauthenticated Google Sheets connect callback even with valid state", async () => {
     const { state, nonce } = createOAuthState({
-      mode: "outreach",
+      mode: "connect",
       userId: "victim-user",
-      returnTo: "/app/outreach/email-accounts",
+      returnTo: "/app/leads/google_maps",
     });
 
     mockGetSessionUser.mockResolvedValueOnce(null);
 
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ access_token: "tok", expires_in: 3600 }), { status: 200 })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ email: "victim@gmail.com", verified_email: true, name: "Victim" }),
+          { status: 200 }
+        )
+      );
+
     const req = new NextRequest(
-      `http://localhost:3000/api/v1/auth/google/outreach/callback?code=abc&state=${encodeURIComponent(state)}`,
+      `http://localhost:3000/api/v1/auth/google/callback?code=abc&state=${encodeURIComponent(state)}`,
       {
         headers: {
           cookie: `${OAUTH_STATE_COOKIE}=${nonce}`,
@@ -108,9 +133,31 @@ describe("SEC-002, SEC-003, SEC-004 Google OAuth Security", () => {
       }
     );
 
-    const res = await outreachCallbackGet(req);
+    const res = await googleCallbackGet(req);
     expect(res.status).toBe(307);
     expect(res.headers.get("location")).toBe("http://localhost:3000/login?error=unauthorized");
+    fetchMock.mockRestore();
+  });
+
+  it("rejects creating an OAuth (gmail_api) mailbox via POST /api/v1/email-accounts", async () => {
+    mockGetSessionUser.mockResolvedValueOnce({ user: { id: "user-1", email: "user@example.com" } });
+
+    const req = new NextRequest("http://localhost:3000/api/v1/email-accounts", {
+      method: "POST",
+      body: JSON.stringify({
+        provider: "gmail_api",
+        from_email: "oauth@gmail.com",
+        smtp_host: "smtp.gmail.com",
+        smtp_port: 587,
+        smtp_security: "tls",
+        smtp_password: "abcdefghijklmnop",
+      }),
+    });
+
+    const res = await emailAccountsPost(req);
+    expect(res.status).toBe(400);
+    const json = await res.json();
+    expect(json.error).toMatch(/Google OAuth mailbox connections are disabled/i);
   });
 
   it("rejects Google login when profile email is missing or unverified", async () => {

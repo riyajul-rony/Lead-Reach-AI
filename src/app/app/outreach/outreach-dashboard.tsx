@@ -41,6 +41,7 @@ export interface CampaignSummary {
   unsubscribedCount: number;
   failedCount: number;
   openedCount: number;
+  waitingSummary?: string | null;
   created_at?: string;
   launched_at?: string;
 }
@@ -521,6 +522,11 @@ export function OutreachDashboard({
                           ) : (
                             <Badge variant="neutral" size="sm" dot className="text-[10px] uppercase font-mono">
                               {c.status}
+                            </Badge>
+                          )}
+                          {isRunning && c.waitingSummary === "Mailbox needs reconnect" && (
+                            <Badge variant="warning" size="sm">
+                              Mailbox needs reconnect
                             </Badge>
                           )}
                         </div>

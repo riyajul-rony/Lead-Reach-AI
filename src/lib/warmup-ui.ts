@@ -1,5 +1,6 @@
 export interface WarmupUiAccountLike {
   id: string;
+  provider?: string | null;
   status: string;
   imap_host?: string | null;
   has_imap_password?: boolean;
@@ -74,8 +75,18 @@ export function getReplyCapabilityInfo(acc: WarmupUiAccountLike): {
     };
   }
 
-  const hasImapConfigured = Boolean(acc.imap_host && acc.has_imap_password);
   const reason = acc.reply_detection_reason || "";
+  if (acc.provider === "gmail_api" || reason === "Reconnect with App Password") {
+    return {
+      capable: false,
+      badgeLabel: "Reconnect with App Password",
+      tooltipTitle: "Reconnect Required",
+      tooltipContent:
+        "This legacy Google OAuth mailbox is paused. Reconnect with an App Password over SMTP and IMAP to resume sending and reply detection.",
+    };
+  }
+
+  const hasImapConfigured = Boolean(acc.imap_host && acc.has_imap_password);
   const isPollOrAuthIssue =
     hasImapConfigured ||
     /^imap\b|imap.*(failed|authorization|authentication|error|poll)|account status/i.test(reason);

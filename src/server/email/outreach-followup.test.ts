@@ -156,40 +156,76 @@ describe("Phase 6: Cold Email Outreach & Followup Sequence Automation", () => {
       expect(listBody.data.find((a: any) => a.id === acc1.id)).toBeUndefined();
     });
 
-    it("sends test email via Gmail API when provider is gmail_api and rejects localhost SMTP", async () => {
+    it("blocks legacy gmail_api test-send, sends via SMTP when valid, and rejects localhost SMTP", async () => {
       mockSession.mockResolvedValue(tenant1);
 
-      // Create a Gmail account
-      const gmailAccount = await db.email_accounts.create({
+      // 1. Legacy gmail_api account must be blocked until reconnected with App Password
+      const legacyOAuthAccount = await db.email_accounts.create({
         data: {
           user_id: tenant1.user.id,
           provider: "gmail_api",
-          label: "Test Gmail",
+          label: "Legacy OAuth Gmail",
           from_name: "Gmail User",
-          from_email: "test_gmail@domain.com",
+          from_email: "legacy_oauth@gmail.com",
           oauth_access_token_enc: encrypt("mock_google_access_token"),
-          status: "active",
+          status: "needs_attention",
         },
       });
 
-      // 1. Test sending via Gmail account -> must route to Gmail API
-      const gmailReq = new NextRequest("http://localhost:3000/api/v1/outreach/test-send", {
+      const legacyReq = new NextRequest("http://localhost:3000/api/v1/outreach/test-send", {
         method: "POST",
         body: JSON.stringify({
-          accountId: gmailAccount.id,
+          accountId: legacyOAuthAccount.id,
           toEmail: "target@leadreach.io",
           subject: "Test Subject",
           body: "Hello {{first_name}}",
         }),
       });
 
-      const gmailRes = await TestSendRoute.POST(gmailReq);
-      const gmailJson = await gmailRes.json();
-      expect(gmailRes.status).toBe(200);
-      expect(gmailJson.ok).toBe(true);
-      expect(gmailJson.message).toContain("Gmail API");
+      const legacyRes = await TestSendRoute.POST(legacyReq);
+      const legacyJson = await legacyRes.json();
+      expect(legacyRes.status).toBe(400);
+      expect(legacyJson.error).toContain("Mailbox needs reconnect");
 
-      // 2. Create an SMTP account with missing / localhost host
+      // 2. Valid SMTP + IMAP account sends test email cleanly
+      const smtpAccount = await db.email_accounts.create({
+        data: {
+          user_id: tenant1.user.id,
+          provider: "smtp",
+          label: "Test App Password Gmail",
+          from_name: "Gmail User",
+          from_email: "test_gmail@gmail.com",
+          smtp_host: "smtp.gmail.com",
+          smtp_port: 587,
+          smtp_security: "tls",
+          smtp_username: "test_gmail@gmail.com",
+          smtp_password_enc: encrypt("abcdefghijklmnop"),
+          imap_host: "imap.gmail.com",
+          imap_port: 993,
+          imap_security: "ssl",
+          imap_username: "test_gmail@gmail.com",
+          imap_password_enc: encrypt("abcdefghijklmnop"),
+          status: "active",
+        },
+      });
+
+      const smtpReq = new NextRequest("http://localhost:3000/api/v1/outreach/test-send", {
+        method: "POST",
+        body: JSON.stringify({
+          accountId: smtpAccount.id,
+          toEmail: "target@leadreach.io",
+          subject: "Test Subject",
+          body: "Hello {{first_name}}",
+        }),
+      });
+
+      const smtpRes = await TestSendRoute.POST(smtpReq);
+      const smtpJson = await smtpRes.json();
+      expect(smtpRes.status).toBe(200);
+      expect(smtpJson.ok).toBe(true);
+      expect(smtpJson.message).toContain("SMTP");
+
+      // 3. Create an SMTP account with missing / localhost host
       const badSmtpAccount = await db.email_accounts.create({
         data: {
           user_id: tenant1.user.id,

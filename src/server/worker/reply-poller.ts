@@ -1,5 +1,6 @@
 import type { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
+import { convert as htmlToText } from "html-to-text";
 import { db } from "@/server/db";
 import { logger } from "@/server/logger";
 import { getDecryptedAccountCredentials, isImapErrorMessage } from "@/server/email/account-service";
@@ -193,6 +194,87 @@ export async function recordHumanReplyAndClassify(input: {
   return { recorded: true, category: finalCategory, optedOut: false };
 }
 
+function extractPlainTextFromParsed(parsed: any): string {
+  const rawText = typeof parsed?.text === "string" ? parsed.text.trim() : "";
+  if (rawText) return rawText;
+  const rawHtml = typeof parsed?.html === "string" ? parsed.html.trim() : "";
+  if (!rawHtml) return "";
+  try {
+    return htmlToText(rawHtml, {
+      wordwrap: false,
+      selectors: [
+        { selector: "img", format: "skip" },
+        { selector: "style", format: "skip" },
+        { selector: "script", format: "skip" },
+      ],
+    }).trim();
+  } catch {
+    return "";
+  }
+}
+
+function readHeaderString(headers: any, key: string): string {
+  if (!headers) return "";
+  const lowerKey = key.toLowerCase();
+  if (typeof headers.get === "function") {
+    const val = headers.get(lowerKey) ?? headers.get(key);
+    if (Array.isArray(val)) return val.map((v) => String(v || "").trim()).filter(Boolean).join(" ");
+    if (val && typeof val === "object" && "text" in val) return String((val as any).text || "").trim();
+    return val ? String(val).trim() : "";
+  }
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === lowerKey && v != null) {
+      if (Array.isArray(v)) return v.map((item) => String(item || "").trim()).filter(Boolean).join(" ");
+      return String(v).trim();
+    }
+  }
+  return "";
+}
+
+function isLeadReachOutboundMessage(headers: any): boolean {
+  return Boolean(
+    readHeaderString(headers, "x-leadreachai-campaign-id") ||
+      readHeaderString(headers, "x-leadreachai-recipient-id") ||
+      readHeaderString(headers, "x-leadreachai-test-send")
+  );
+}
+
+function normalizeMessageIdCandidates(inputs: Array<unknown>): string[] {
+  const out = new Set<string>();
+  const addToken = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const bare = trimmed.replace(/^<+|>+$/g, "").trim();
+    if (!bare) return;
+    out.add(`<${bare}>`);
+    out.add(bare);
+  };
+
+  for (const item of inputs) {
+    if (!item) continue;
+    if (Array.isArray(item)) {
+      for (const sub of item) {
+        if (typeof sub === "string") {
+          const bracketMatches = sub.match(/<[^>]+>/g);
+          if (bracketMatches) {
+            bracketMatches.forEach(addToken);
+          } else {
+            sub.split(/\s+/).forEach(addToken);
+          }
+        }
+      }
+    } else if (typeof item === "string") {
+      const bracketMatches = item.match(/<[^>]+>/g);
+      if (bracketMatches) {
+        bracketMatches.forEach(addToken);
+      } else {
+        item.split(/\s+/).forEach(addToken);
+      }
+    }
+  }
+  return Array.from(out);
+}
+
 /**
  * Polls a single IMAP inbox with strict per-account timeout, error listener, and cleanup.
  */
@@ -204,7 +286,7 @@ async function pollSingleInboxAccount(
     createClient?: PollInboxesOptions["createClient"];
   }
 ): Promise<PollResult> {
-  if (!account.imap_host) {
+  if (account.provider === "gmail_api" || !account.imap_host) {
     return { checked: 0, repliesFound: 0, bouncesFound: 0, autoRepliesFound: 0 };
   }
 
@@ -346,7 +428,7 @@ async function pollSingleInboxAccount(
                 // 1. Check for Bounce (mailer-daemon / postmaster)
                 if (isBounceMessage(fromAddress, subject)) {
                   const parsed = await (simpleParser as any)(message.source);
-                  const bounceBody = parsed.text || "";
+                  const bounceBody = extractPlainTextFromParsed(parsed);
                   const emailMatch = bounceBody.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
                   if (emailMatch) {
                     const bouncedEmail = emailMatch[0].toLowerCase();
@@ -372,31 +454,47 @@ async function pollSingleInboxAccount(
                   continue;
                 }
 
-                // 2. Parse body to inspect for Auto-Reply / Out of Office
+                // 2. Parse message & skip our own outbound campaign dispatches or already-recorded messages
                 const parsed = await (simpleParser as any)(message.source);
-                const bodyText = parsed.text || "";
+                if (isLeadReachOutboundMessage(parsed.headers)) {
+                  continue;
+                }
+
+                const resolvedMessageId = (
+                  envelope.messageId ||
+                  parsed.messageId ||
+                  readHeaderString(parsed.headers, "message-id") ||
+                  ""
+                ).trim();
+                const messageIdCandidates = normalizeMessageIdCandidates([resolvedMessageId]);
+                if (messageIdCandidates.length > 0) {
+                  const existingMessage = await db.email_messages.findFirst({
+                    where: {
+                      user_id: account.user_id,
+                      message_id: { in: messageIdCandidates },
+                    },
+                    select: { id: true },
+                  });
+                  if (existingMessage) {
+                    continue;
+                  }
+                }
+
+                const resolvedInReplyTo =
+                  inReplyTo ||
+                  (typeof parsed.inReplyTo === "string" ? parsed.inReplyTo.trim() : "") ||
+                  readHeaderString(parsed.headers, "in-reply-to");
+                const bodyText = extractPlainTextFromParsed(parsed);
 
                 // 3. Match against campaign recipients:
                 // Priority 1: exact Message-ID (In-Reply-To / References) across this user's campaigns
                 let matchingRecipient: any = null;
-                const refCandidates: string[] = [];
-                if (inReplyTo) {
-                  refCandidates.push(inReplyTo);
-                }
-                const headerRefs = parsed.headers?.get("references");
-                if (typeof headerRefs === "string") {
-                  const matches = headerRefs.match(/<[^>]+>/g);
-                  if (matches) {
-                    refCandidates.push(...matches);
-                  }
-                } else if (Array.isArray(headerRefs)) {
-                  for (const r of headerRefs) {
-                    if (typeof r === "string") {
-                      const matches = r.match(/<[^>]+>/g);
-                      if (matches) refCandidates.push(...matches);
-                    }
-                  }
-                }
+                const refCandidates = normalizeMessageIdCandidates([
+                  resolvedInReplyTo,
+                  parsed.references,
+                  parsed.headers?.get?.("references"),
+                  readHeaderString(parsed.headers, "references"),
+                ]);
 
                 if (refCandidates.length > 0) {
                   matchingRecipient = await db.campaign_recipients.findFirst({
@@ -405,6 +503,25 @@ async function pollSingleInboxAccount(
                       user_id: account.user_id,
                     },
                   });
+
+                  if (!matchingRecipient) {
+                    const matchedOutMsg = await db.email_messages.findFirst({
+                      where: {
+                        user_id: account.user_id,
+                        direction: "out",
+                        message_id: { in: refCandidates },
+                      },
+                      select: { recipient_id: true },
+                    });
+                    if (matchedOutMsg?.recipient_id) {
+                      matchingRecipient = await db.campaign_recipients.findFirst({
+                        where: {
+                          id: matchedOutMsg.recipient_id,
+                          user_id: account.user_id,
+                        },
+                      });
+                    }
+                  }
                 }
 
                 // Priority 2: fromAddress belonging to monitored senders
@@ -448,14 +565,14 @@ async function pollSingleInboxAccount(
                         email_account_id: account.id,
                         direction: "in",
                         kind: "auto_reply",
-                        message_id: envelope.messageId || `autoreply_${Date.now()}`,
-                        in_reply_to: inReplyTo || null,
+                        message_id: resolvedMessageId || `autoreply_${Date.now()}`,
+                        in_reply_to: resolvedInReplyTo || null,
                         subject,
                         snippet: bodyText.slice(0, 150),
                         status: "received",
                         reply_category: "out_of_office",
                         reply_category_source: "rule",
-                        sent_at: envelope.date || new Date(),
+                        sent_at: envelope.date || parsed.date || new Date(),
                       },
                     });
                     autoRepliesFound++;
@@ -471,11 +588,11 @@ async function pollSingleInboxAccount(
                     const handled = await recordHumanReplyAndClassify({
                       recipient: matchingRecipient,
                       accountId: account.id,
-                      messageId: envelope.messageId || `reply_${Date.now()}`,
-                      inReplyTo,
+                      messageId: resolvedMessageId || `reply_${Date.now()}`,
+                      inReplyTo: resolvedInReplyTo,
                       subject,
                       bodyText,
-                      sentAt: envelope.date || new Date(),
+                      sentAt: envelope.date || parsed.date || new Date(),
                     });
 
                     if (handled.recorded) {
@@ -587,7 +704,9 @@ export async function pollInboxesForReplies(
     where: { status: "active" },
   });
 
-  const accountsWithImap = activeAccounts.filter((acc: any) => Boolean(acc.imap_host));
+  const accountsWithImap = activeAccounts.filter(
+    (acc: any) => acc.provider !== "gmail_api" && Boolean(acc.imap_host)
+  );
   if (accountsWithImap.length === 0) {
     return { checked: 0, repliesFound: 0, bouncesFound: 0, autoRepliesFound: 0 };
   }

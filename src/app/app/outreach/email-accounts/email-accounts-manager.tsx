@@ -117,11 +117,12 @@ export interface EmailAccount {
   has_smtp_password?: boolean;
   has_imap_password?: boolean;
   has_oauth_token?: boolean;
+  needs_app_password_reconnect?: boolean;
   has_reply_detection?: boolean;
   reply_detection_reason?: string;
 }
 
-/* ──── Provider presets: only prefill Host/Port/SSL ──── */
+/* ──── Provider presets: Gmail & Custom only ──── */
 const PROVIDER_PRESETS = [
   {
     id: "gmail",
@@ -130,30 +131,20 @@ const PROVIDER_PRESETS = [
     smtp_host: "smtp.gmail.com",
     smtp_port: 587,
     ssl: false,
-  },
-  {
-    id: "outlook",
-    name: "Outlook / Microsoft 365",
-    hint: "Enable Authenticated SMTP in M365 Admin Center",
-    smtp_host: "smtp.office365.com",
-    smtp_port: 587,
-    ssl: false,
-  },
-  {
-    id: "zoho",
-    name: "Zoho Mail",
-    hint: "For India accounts use smtp.zoho.in; for custom business domains use smtppro.zoho.com.",
-    smtp_host: "smtp.zoho.com",
-    smtp_port: 465,
-    ssl: true,
+    imap_host: "imap.gmail.com",
+    imap_port: 993,
+    imap_ssl: true,
   },
   {
     id: "custom",
     name: "Other (Custom)",
-    hint: "Hostinger, Namecheap, cPanel, private VPS",
+    hint: "Custom SMTP & IMAP domain (cPanel, Hostinger, Namecheap, private VPS)",
     smtp_host: "",
     smtp_port: 465,
     ssl: true,
+    imap_host: "",
+    imap_port: 993,
+    imap_ssl: true,
   },
 ];
 
@@ -204,14 +195,18 @@ export function EmailAccountsManager({
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isAppPasswordGuideOpen, setIsAppPasswordGuideOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<EmailAccount | null>(null);
+  const [reconnectAccountId, setReconnectAccountId] = useState<string | null>(null);
 
-  // ─── Simplified Add Form (n8n-style: 5 fields) ───
+  // ─── Simplified Add / Reconnect Form (App Password + SMTP + IMAP) ───
   const [selectedPreset, setSelectedPreset] = useState("gmail");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [smtpHost, setSmtpHost] = useState("smtp.gmail.com");
   const [smtpPort, setSmtpPort] = useState(587);
   const [sslEnabled, setSslEnabled] = useState(false);
+  const [imapHost, setImapHost] = useState("imap.gmail.com");
+  const [imapPort, setImapPort] = useState(993);
+  const [imapSslEnabled, setImapSslEnabled] = useState(true);
 
   // Connection test state
   const [modalTesting, setModalTesting] = useState(false);
@@ -219,6 +214,7 @@ export function EmailAccountsManager({
     smtpOk: boolean;
     smtpError?: string;
     imapOk: boolean;
+    imapError?: string;
     imapWarn?: string;
     testedHost: string;
     testedPort: number;
@@ -270,27 +266,17 @@ export function EmailAccountsManager({
       .finally(() => setLoadingWarmup(false));
   }, [warmupStateKey]);
 
-  // Banner notification from OAuth redirect
+  // Banner notification from query error
   const [bannerNotice, setBannerNotice] = useState<{
     type: "success" | "error";
     text: string;
   } | null>(null);
 
   useEffect(() => {
-    if (searchParams.get("connected") === "true") {
-      setBannerNotice({
-        type: "success",
-        text: `Google Gmail sender account (${searchParams.get("email") || "Google Account"}) was successfully linked!`,
-      });
-    } else if (searchParams.get("reconnected") === "true") {
-      setBannerNotice({
-        type: "success",
-        text: `Google account tokens refreshed and reconnected successfully!`,
-      });
-    } else if (searchParams.get("error")) {
+    if (searchParams.get("error")) {
       setBannerNotice({
         type: "error",
-        text: `Authorization Error: ${decodeURIComponent(searchParams.get("error") || "")}`,
+        text: decodeURIComponent(searchParams.get("error") || ""),
       });
     }
   }, [searchParams]);
@@ -305,6 +291,9 @@ export function EmailAccountsManager({
     setSmtpHost(preset.smtp_host);
     setSmtpPort(preset.smtp_port);
     setSslEnabled(preset.ssl);
+    setImapHost(preset.imap_host);
+    setImapPort(preset.imap_port);
+    setImapSslEnabled(preset.imap_ssl);
   };
 
   /* ──── Fetch accounts ──── */
@@ -538,13 +527,14 @@ export function EmailAccountsManager({
     }
   };
 
-  /* ──── Modal: Test Connection (SMTP + auto-derived IMAP) ──── */
+  /* ──── Modal: Test Connection (SMTP + IMAP) ──── */
   const handleModalTestConnection = async () => {
     const trimmedEmail = email.trim();
     const trimmedHost = smtpHost.trim();
+    const resolvedImapHost = imapHost.trim() || deriveImapHostClient(trimmedHost);
     const normalizedPassword =
       selectedPreset === "gmail" ? stripAppPasswordSpaces(password) : password;
-    if (!trimmedEmail || !normalizedPassword || !trimmedHost) return;
+    if (!trimmedEmail || !normalizedPassword || !trimmedHost || !resolvedImapHost) return;
 
     setModalTesting(true);
     setTestResult(null);
@@ -563,9 +553,9 @@ export function EmailAccountsManager({
             password: normalizedPassword,
           },
           imap: {
-            host: deriveImapHostClient(trimmedHost),
-            port: 993,
-            security: "ssl",
+            host: resolvedImapHost,
+            port: imapPort || 993,
+            security: imapSslEnabled ? "ssl" : "tls",
             username: trimmedEmail,
             password: normalizedPassword,
           },
@@ -579,7 +569,8 @@ export function EmailAccountsManager({
           smtpOk,
           smtpError: smtpOk ? undefined : formatFriendlyError(json.data.smtp?.error, trimmedHost),
           imapOk,
-          imapWarn: imapOk ? undefined : "⚠ Reply detection is off. You can fix it later.",
+          imapError: imapOk ? undefined : formatFriendlyError(json.data.imap?.error, resolvedImapHost),
+          imapWarn: imapOk ? undefined : formatFriendlyError(json.data.imap?.error, resolvedImapHost),
           testedHost: trimmedHost,
           testedPort: smtpPort,
           testedUser: trimmedEmail,
@@ -589,6 +580,7 @@ export function EmailAccountsManager({
           smtpOk: false,
           smtpError: formatFriendlyError(json.error, trimmedHost),
           imapOk: false,
+          imapError: formatFriendlyError(json.error, resolvedImapHost),
           testedHost: trimmedHost,
           testedPort: smtpPort,
           testedUser: trimmedEmail,
@@ -599,6 +591,7 @@ export function EmailAccountsManager({
         smtpOk: false,
         smtpError: err.message || "Network error",
         imapOk: false,
+        imapError: err.message || "Network error",
         testedHost: trimmedHost,
         testedPort: smtpPort,
         testedUser: trimmedEmail,
@@ -616,15 +609,16 @@ export function EmailAccountsManager({
     return h;
   }
 
-  /* ──── Modal: Save Account ──── */
+  /* ──── Modal: Save Account (tests both SMTP & IMAP before saving) ──── */
   const handleSaveAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedEmail = email.trim();
     const trimmedHost = smtpHost.trim();
+    const resolvedImapHost = imapHost.trim() || deriveImapHostClient(trimmedHost);
     const normalizedPassword =
       selectedPreset === "gmail" ? stripAppPasswordSpaces(password) : password;
-    if (!trimmedEmail || !normalizedPassword || !trimmedHost) {
-      setFormError("Email, password, and SMTP host are required.");
+    if (!trimmedEmail || !normalizedPassword || !trimmedHost || !resolvedImapHost) {
+      setFormError("Email, App Password, SMTP host, and IMAP host are required.");
       return;
     }
     setSaving(true);
@@ -632,33 +626,10 @@ export function EmailAccountsManager({
 
     try {
       const smtpSecurity = sslEnabled ? "ssl" : "tls";
-      const imapHost = deriveImapHostClient(trimmedHost);
-      const res = await fetch("/api/v1/email-accounts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          from_email: trimmedEmail,
-          smtp_host: trimmedHost,
-          smtp_port: smtpPort,
-          smtp_security: smtpSecurity,
-          smtp_password: normalizedPassword,
-          // Everything else: server applies Safe Preset defaults + auto-derives IMAP
-        }),
-      });
+      const imapSecurity = imapSslEnabled ? "ssl" : "tls";
+      const resolvedImapPort = imapPort || 993;
 
-      const json = await res.json().catch(() => ({}));
-      if (res.status === 409) {
-        let targetId = json.existingAccountId as string | undefined;
-        if (!targetId) {
-          const found = accounts.find(
-            (a) => a.from_email?.toLowerCase().trim() === trimmedEmail.toLowerCase()
-          );
-          targetId = found?.id;
-        }
-        if (!targetId) {
-          throw new Error(json.error || "This email account is already connected.");
-        }
-
+      const patchExistingAccount = async (targetId: string) => {
         const patchRes = await fetch(`/api/v1/email-accounts/${targetId}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -669,21 +640,88 @@ export function EmailAccountsManager({
             smtp_security: smtpSecurity,
             smtp_username: trimmedEmail,
             smtp_password: normalizedPassword,
-            imap_host: imapHost,
-            imap_port: 993,
-            imap_security: "ssl",
+            imap_host: resolvedImapHost,
+            imap_port: resolvedImapPort,
+            imap_security: imapSecurity,
             imap_username: trimmedEmail,
             imap_password: normalizedPassword,
-            warmup_enabled: true,
             status: "active",
+            validate_before_save: true,
           }),
         });
         const patchJson = await patchRes.json().catch(() => ({}));
         if (!patchRes.ok) {
+          if (patchJson.data?.smtp || patchJson.data?.imap) {
+            setTestResult({
+              smtpOk: Boolean(patchJson.data.smtp?.ok),
+              smtpError: patchJson.data.smtp?.ok
+                ? undefined
+                : formatFriendlyError(patchJson.data.smtp?.error, trimmedHost),
+              imapOk: Boolean(patchJson.data.imap?.ok),
+              imapError: patchJson.data.imap?.ok
+                ? undefined
+                : formatFriendlyError(patchJson.data.imap?.error, resolvedImapHost),
+              testedHost: trimmedHost,
+              testedPort: smtpPort,
+              testedUser: trimmedEmail,
+            });
+          }
           throw new Error(patchJson.error || "Could not update existing email account.");
         }
-      } else if (!res.ok) {
-        throw new Error(json.error || "Failed to register inbox");
+      };
+
+      if (reconnectAccountId) {
+        await patchExistingAccount(reconnectAccountId);
+      } else {
+        const res = await fetch("/api/v1/email-accounts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            from_email: trimmedEmail,
+            smtp_host: trimmedHost,
+            smtp_port: smtpPort,
+            smtp_security: smtpSecurity,
+            smtp_password: normalizedPassword,
+            imap_host: resolvedImapHost,
+            imap_port: resolvedImapPort,
+            imap_security: imapSecurity,
+            imap_username: trimmedEmail,
+            imap_password: normalizedPassword,
+            validate_before_save: true,
+          }),
+        });
+
+        const json = await res.json().catch(() => ({}));
+        if (res.status === 409) {
+          let targetId = json.existingAccountId as string | undefined;
+          if (!targetId) {
+            const found = accounts.find(
+              (a) => a.from_email?.toLowerCase().trim() === trimmedEmail.toLowerCase()
+            );
+            targetId = found?.id;
+          }
+          if (!targetId) {
+            throw new Error(json.error || "This email account is already connected.");
+          }
+          await patchExistingAccount(targetId);
+        } else if (!res.ok) {
+          if (json.data?.smtp || json.data?.imap) {
+            setTestResult({
+              smtpOk: Boolean(json.data.smtp?.ok),
+              smtpError: json.data.smtp?.ok
+                ? undefined
+                : formatFriendlyError(json.data.smtp?.error, trimmedHost),
+              imapOk: Boolean(json.data.imap?.ok),
+              imapError: json.data.imap?.ok
+                ? undefined
+                : formatFriendlyError(json.data.imap?.error, resolvedImapHost),
+              testedHost: trimmedHost,
+              testedPort: smtpPort,
+              testedUser: trimmedEmail,
+            });
+          }
+          throw new Error(json.error || "Failed to register inbox");
+        }
       }
 
       setIsAddModalOpen(false);
@@ -745,11 +783,23 @@ export function EmailAccountsManager({
   };
 
   const resetForm = () => {
+    setReconnectAccountId(null);
     handleApplyPreset("gmail");
     setEmail("");
     setPassword("");
     setTestResult(null);
     setFormError(null);
+  };
+
+  const openReconnectModal = (account: EmailAccount) => {
+    setReconnectAccountId(account.id);
+    const isGmailAddr = /@(gmail|googlemail)\.com$/i.test(account.from_email);
+    handleApplyPreset(isGmailAddr ? "gmail" : "custom");
+    setEmail(account.from_email);
+    setPassword("");
+    setTestResult(null);
+    setFormError(null);
+    setIsAddModalOpen(true);
   };
 
   const totalHourlyCap = accounts.reduce((acc, a) => acc + (a.hourly_limit || 25), 0);
@@ -800,47 +850,11 @@ export function EmailAccountsManager({
             Sender Inboxes &amp; Email Accounts
           </h1>
           <p className="mt-1 text-xs sm:text-sm text-muted">
-            Connect personal or business email accounts via Google OAuth or SMTP/IMAP with warm-up schedules and 25/hr protection.
+            Connect email accounts using an App Password over SMTP and IMAP with warm-up schedules and 25/hr protection.
           </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          {/* Option 1: Direct Google Login OAuth Button */}
-          {trialExpired ? (
-            <span title="Your free trial has ended. Upgrade to a paid plan to connect new email accounts.">
-              <Button variant="secondary" size="sm" disabled>
-                Connect with Google
-              </Button>
-            </span>
-          ) : (
-            <a
-              href="/api/v1/auth/google/outreach/start"
-              className="btn btn-secondary text-xs h-9 px-3 flex items-center gap-2"
-              title="Connect Google Account directly via OAuth"
-            >
-              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24">
-                <path
-                  fill="#4285F4"
-                  d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
-                />
-              </svg>
-              Connect with Google
-            </a>
-          )}
-
-          {/* Option 2: Add SMTP/IMAP Account Button */}
           <span
             title={
               trialExpired
@@ -858,7 +872,7 @@ export function EmailAccountsManager({
               }}
               icon={<Plus size={14} />}
             >
-              Add SMTP / IMAP
+              Add Email Account
             </Button>
           </span>
         </div>
@@ -1068,24 +1082,28 @@ export function EmailAccountsManager({
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-sm font-bold text-fg truncate">{account.from_email}</span>
-                        <Badge variant={isOAuth ? "accent" : "neutral"} size="sm">
-                          {isOAuth ? "Google OAuth" : "SMTP"}
+                        <Badge variant={isOAuth ? "warning" : "neutral"} size="sm">
+                          {isOAuth ? "Google OAuth (Legacy)" : "SMTP + IMAP"}
                         </Badge>
                         <Badge
                           variant={
-                            isActive
-                              ? "success"
-                              : account.status === "paused_deliverability"
-                                ? "danger"
-                                : "warning"
+                            isOAuth
+                              ? "warning"
+                              : isActive
+                                ? "success"
+                                : account.status === "paused_deliverability"
+                                  ? "danger"
+                                  : "warning"
                           }
                           size="sm"
                         >
-                          {isActive
-                            ? "Active"
-                            : account.status === "paused_deliverability"
-                              ? "Paused (Deliverability)"
-                              : account.status}
+                          {isOAuth
+                            ? "Reconnect with App Password"
+                            : isActive
+                              ? "Active"
+                              : account.status === "paused_deliverability"
+                                ? "Paused (Deliverability)"
+                                : account.status}
                         </Badge>
                         {(() => {
                           const replyCap = getReplyCapabilityInfo({
@@ -1222,54 +1240,68 @@ export function EmailAccountsManager({
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                    <div
-                      className="flex items-center gap-1.5 px-2 py-1 rounded-md border border-border bg-bgSubtle"
-                      title={
-                        account.warmup_enabled
-                          ? "Warm-up is ON for this inbox"
-                          : "Warm-up is OFF — toggle on to join the Self Warm-up Pool"
-                      }
-                    >
-                      <span className="text-[11px] font-medium text-muted">Warm-up</span>
-                      <Switch
-                        checked={Boolean(account.warmup_enabled)}
-                        disabled={togglingWarmupId === account.id}
-                        onChange={() => handleToggleWarmup(account)}
-                        aria-label={`Toggle warm-up for ${account.from_email}`}
-                      />
-                    </div>
-                    <button
-                      onClick={() => handleTestExisting(account.id)}
-                      disabled={testingId === account.id}
-                      className="btn btn-secondary text-[11px] px-2 py-1.5 cursor-pointer flex items-center gap-1"
-                      title="Test live connection"
-                    >
-                      <RefreshCw
-                        size={11}
-                        className={testingId === account.id ? "animate-spin" : ""}
-                      />
-                      Test
-                    </button>
-                    <button
-                      onClick={() => handleRecheckProfile(account.id)}
-                      disabled={recheckingId === account.id}
-                      className="btn btn-secondary text-[11px] px-2 py-1.5 cursor-pointer flex items-center gap-1"
-                      title="Re-check account age & DNS/IMAP profile"
-                    >
-                      <ShieldCheck
-                        size={11}
-                        className={recheckingId === account.id ? "animate-pulse" : ""}
-                      />
-                      {recheckingId === account.id ? "Checking..." : "Re-check"}
-                    </button>
-                    <button
-                      onClick={() => handleToggleStatus(account)}
-                      className="btn btn-secondary text-[11px] px-2 py-1.5 cursor-pointer flex items-center gap-1"
-                      title={isActive ? "Pause inbox" : "Resume inbox"}
-                    >
-                      {isActive ? <Pause size={11} /> : <Play size={11} />}
-                      {isActive ? "Pause" : "Resume"}
-                    </button>
+                    {isOAuth ? (
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        onClick={() => openReconnectModal(account)}
+                        icon={<RefreshCw size={12} />}
+                      >
+                        Reconnect with App Password
+                      </Button>
+                    ) : (
+                      <>
+                        <div
+                          className="flex items-center gap-1.5 px-2 py-1 rounded-md border border-border bg-bgSubtle"
+                          title={
+                            account.warmup_enabled
+                              ? "Warm-up is ON for this inbox"
+                              : "Warm-up is OFF — toggle on to join the Self Warm-up Pool"
+                          }
+                        >
+                          <span className="text-[11px] font-medium text-muted">Warm-up</span>
+                          <Switch
+                            checked={Boolean(account.warmup_enabled)}
+                            disabled={togglingWarmupId === account.id}
+                            onChange={() => handleToggleWarmup(account)}
+                            aria-label={`Toggle warm-up for ${account.from_email}`}
+                          />
+                        </div>
+                        <button
+                          onClick={() => handleTestExisting(account.id)}
+                          disabled={testingId === account.id}
+                          className="btn btn-secondary text-[11px] px-2 py-1.5 cursor-pointer flex items-center gap-1"
+                          title="Test live connection"
+                        >
+                          <RefreshCw
+                            size={11}
+                            className={testingId === account.id ? "animate-spin" : ""}
+                          />
+                          Test
+                        </button>
+                        <button
+                          onClick={() => handleRecheckProfile(account.id)}
+                          disabled={recheckingId === account.id}
+                          className="btn btn-secondary text-[11px] px-2 py-1.5 cursor-pointer flex items-center gap-1"
+                          title="Re-check account age & DNS/IMAP profile"
+                        >
+                          <ShieldCheck
+                            size={11}
+                            className={recheckingId === account.id ? "animate-pulse" : ""}
+                          />
+                          {recheckingId === account.id ? "Checking..." : "Re-check"}
+                        </button>
+                        <button
+                          onClick={() => handleToggleStatus(account)}
+                          className="btn btn-secondary text-[11px] px-2 py-1.5 cursor-pointer flex items-center gap-1"
+                          title={isActive ? "Pause inbox" : "Resume inbox"}
+                        >
+                          {isActive ? <Pause size={11} /> : <Play size={11} />}
+                          {isActive ? "Pause" : "Resume"}
+                        </button>
+                      </>
+                    )}
                     <button
                       onClick={() => setEditingAccount(account)}
                       className="btn btn-secondary text-[11px] px-2 py-1.5 cursor-pointer flex items-center gap-1"
@@ -1286,6 +1318,21 @@ export function EmailAccountsManager({
                     </button>
                   </div>
                 </div>
+
+                {/* Legacy Google OAuth Reconnect Banner */}
+                {isOAuth && (
+                  <div className="mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                    <div className="flex items-start gap-2 text-amber-800 dark:text-amber-300">
+                      <AlertTriangle size={14} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                      <div>
+                        <span className="font-semibold block">Reconnect with App Password</span>
+                        <span className="text-[11px] opacity-90">
+                          Google OAuth mailboxes cannot detect replies and sending is paused until reconnected with an App Password over SMTP and IMAP. Existing campaigns, leads, and send history are preserved.
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {/* Deliverability Auto-Pause Banner */}
                 {account.status === "paused_deliverability" && (
@@ -1329,7 +1376,7 @@ export function EmailAccountsManager({
                 )}
 
                 {/* Reply Detection Notice */}
-                {!hasWorkingReply && (
+                {!isOAuth && !hasWorkingReply && (
                   <div className="mt-2.5 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
                     <AlertTriangle size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
                     <span>
@@ -1371,10 +1418,11 @@ export function EmailAccountsManager({
             <div className="flex items-center justify-between pb-3 border-b border-border">
               <div>
                 <h3 className="text-base font-bold text-fg flex items-center gap-2">
-                  <Mail size={16} /> Connect Email Account
+                  <Mail size={16} />{" "}
+                  {reconnectAccountId ? "Reconnect with App Password" : "Connect Email Account"}
                 </h3>
                 <p className="text-[11px] text-muted mt-0.5">
-                  Encrypted with AES-256-GCM · Safe Preset defaults applied automatically
+                  App Password over SMTP &amp; IMAP · Encrypted with AES-256-GCM · Both SMTP and IMAP are tested before saving
                 </p>
               </div>
               <button
@@ -1385,10 +1433,10 @@ export function EmailAccountsManager({
               </button>
             </div>
 
-            {/* Provider Selector */}
+            {/* Provider Selector (Gmail & Custom only) */}
             <div className="space-y-2">
               <label className="text-xs font-semibold text-fg block">Email Provider</label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 {PROVIDER_PRESETS.map((p) => {
                   const isSelected = selectedPreset === p.id;
                   return (
@@ -1407,28 +1455,10 @@ export function EmailAccountsManager({
                   );
                 })}
               </div>
+              <p className="text-[11px] text-muted">
+                Note: Outlook / Microsoft 365 is not supported with an App Password.
+              </p>
             </div>
-
-            {/* Gmail 1-Click OAuth Banner */}
-            {selectedPreset === "gmail" && (
-              <div className="p-3.5 rounded-xl border border-primary/30 bg-primary/5 flex items-center justify-between gap-3">
-                <div className="space-y-0.5">
-                  <div className="text-xs font-bold text-fg flex items-center gap-1.5">
-                    <Zap size={13} className="text-primary" />
-                    Recommended: 1-Click Google OAuth
-                  </div>
-                  <p className="text-[11px] text-muted">
-                    No password needed. Connect directly.
-                  </p>
-                </div>
-                <a
-                  href="/api/v1/auth/google/outreach/start?returnTo=/app/outreach?tab=accounts"
-                  className="btn btn-primary text-xs px-3 py-2 shrink-0 flex items-center gap-1.5 font-semibold"
-                >
-                  <Zap size={12} /> Sign in with Google
-                </a>
-              </div>
-            )}
 
             <form onSubmit={handleSaveAccount} className="space-y-4">
               {/* Field 1: Email */}
@@ -1439,26 +1469,26 @@ export function EmailAccountsManager({
                 <input
                   type="email"
                   required
-                  placeholder="you@yourdomain.com"
+                  readOnly={Boolean(reconnectAccountId)}
+                  placeholder="you@gmail.com"
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="input w-full text-xs font-mono h-9"
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    setTestResult(null);
+                  }}
+                  className="input w-full text-xs font-mono h-9 read-only:opacity-80"
                 />
                 <p className="text-[10px] text-muted mt-0.5">
-                  This is your sender address and SMTP login username.
+                  {reconnectAccountId
+                    ? "Reconnecting this mailbox preserves all existing campaigns, leads, and send history."
+                    : "This is your sender address and SMTP/IMAP login username."}
                 </p>
               </div>
 
               {/* Field 2: Password */}
               <div>
                 <label className="text-xs font-semibold text-fg block mb-1">
-                  {selectedPreset === "gmail"
-                    ? "App Password (16-char)"
-                    : selectedPreset === "zoho"
-                    ? "App-Specific Password"
-                    : selectedPreset === "outlook"
-                    ? "Password / App Password"
-                    : "Password"}{" "}
+                  {selectedPreset === "gmail" ? "App Password (16-char)" : "App Password / Password"}{" "}
                   <span className="text-danger">*</span>
                 </label>
                 <input
@@ -1467,22 +1497,24 @@ export function EmailAccountsManager({
                   placeholder={
                     selectedPreset === "gmail"
                       ? "abcd efgh ijkl mnop"
-                      : "Enter password"
+                      : "Enter app password"
                   }
                   value={password}
-                  onChange={(e) =>
+                  onChange={(e) => {
                     setPassword(
                       selectedPreset === "gmail"
                         ? stripAppPasswordSpaces(e.target.value)
                         : e.target.value
-                    )
-                  }
+                    );
+                    setTestResult(null);
+                  }}
                   onPaste={(e) => {
                     if (selectedPreset === "gmail") {
                       const pasted = e.clipboardData.getData("text");
                       if (pasted) {
                         e.preventDefault();
                         setPassword(stripAppPasswordSpaces(pasted));
+                        setTestResult(null);
                       }
                     }
                   }}
@@ -1494,7 +1526,7 @@ export function EmailAccountsManager({
                 <GmailAppPasswordGuide compact />
               )}
 
-              {/* Fields 3-5: Host, Port, SSL — always visible and editable */}
+              {/* SMTP Host, Port, Security */}
               <div className="grid grid-cols-6 gap-3">
                 <div className="col-span-3">
                   <label className="text-xs font-semibold text-fg block mb-1">
@@ -1506,7 +1538,11 @@ export function EmailAccountsManager({
                     placeholder="smtp.example.com"
                     value={smtpHost}
                     onChange={(e) => {
-                      setSmtpHost(e.target.value);
+                      const nextHost = e.target.value;
+                      setSmtpHost(nextHost);
+                      if (selectedPreset === "custom") {
+                        setImapHost(deriveImapHostClient(nextHost));
+                      }
                       setTestResult(null);
                     }}
                     className="input w-full text-xs font-mono h-9"
@@ -1523,15 +1559,19 @@ export function EmailAccountsManager({
                       setSmtpPort(p);
                       if (p === 465) setSslEnabled(true);
                       if (p === 587) setSslEnabled(false);
+                      setTestResult(null);
                     }}
                     className="input w-full text-xs font-mono h-9"
                   />
                 </div>
                 <div className="col-span-2">
-                  <label className="text-xs font-semibold text-fg block mb-1">Security</label>
+                  <label className="text-xs font-semibold text-fg block mb-1">SMTP Security</label>
                   <button
                     type="button"
-                    onClick={() => setSslEnabled(!sslEnabled)}
+                    onClick={() => {
+                      setSslEnabled(!sslEnabled);
+                      setTestResult(null);
+                    }}
                     className={`w-full h-9 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
                       sslEnabled
                         ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
@@ -1544,14 +1584,65 @@ export function EmailAccountsManager({
                 </div>
               </div>
 
-              {/* Provider-specific hint — always visible */}
-              {selectedPreset !== "custom" && (
-                <p className="text-[10px] text-muted leading-relaxed -mt-1">
-                  {PROVIDER_PRESETS.find((p) => p.id === selectedPreset)?.hint}
-                </p>
-              )}
+              {/* IMAP Host, Port, Security */}
+              <div className="grid grid-cols-6 gap-3">
+                <div className="col-span-3">
+                  <label className="text-xs font-semibold text-fg block mb-1">
+                    IMAP Host <span className="text-danger">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="imap.example.com"
+                    value={imapHost}
+                    onChange={(e) => {
+                      setImapHost(e.target.value);
+                      setTestResult(null);
+                    }}
+                    className="input w-full text-xs font-mono h-9"
+                  />
+                </div>
+                <div className="col-span-1">
+                  <label className="text-xs font-semibold text-fg block mb-1">Port</label>
+                  <input
+                    type="number"
+                    required
+                    value={imapPort}
+                    onChange={(e) => {
+                      const p = Number(e.target.value);
+                      setImapPort(p);
+                      setImapSslEnabled(p === 993);
+                      setTestResult(null);
+                    }}
+                    className="input w-full text-xs font-mono h-9"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className="text-xs font-semibold text-fg block mb-1">IMAP Security</label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setImapSslEnabled(!imapSslEnabled);
+                      setTestResult(null);
+                    }}
+                    className={`w-full h-9 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                      imapSslEnabled
+                        ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
+                        : "bg-surface border-border text-muted"
+                    }`}
+                  >
+                    <Lock size={12} />
+                    {imapSslEnabled ? "SSL (Port 993)" : "TLS"}
+                  </button>
+                </div>
+              </div>
 
-              {/* Connection Test Result */}
+              {/* Provider-specific hint */}
+              <p className="text-[10px] text-muted leading-relaxed -mt-1">
+                {PROVIDER_PRESETS.find((p) => p.id === selectedPreset)?.hint}
+              </p>
+
+              {/* Connection Test Result (both SMTP and IMAP required) */}
               {testResult && (
                 <div className="space-y-2">
                   {/* SMTP Result */}
@@ -1573,7 +1664,7 @@ export function EmailAccountsManager({
                           ? "text-emerald-600 dark:text-emerald-400"
                           : "text-rose-600 dark:text-rose-400"
                       }`}>
-                        {testResult.smtpOk ? "✓ Sending works" : "✗ Sending failed"}
+                        {testResult.smtpOk ? "✓ SMTP Verified (Sending Ready)" : "✗ SMTP Failed"}
                       </div>
                       {!testResult.smtpOk && testResult.smtpError && (
                         <div className="text-muted mt-1 leading-relaxed">{testResult.smtpError}</div>
@@ -1586,35 +1677,36 @@ export function EmailAccountsManager({
                     </div>
                   </div>
 
-                  {/* IMAP Result — shown when SMTP passed but IMAP failed (e.g. Zoho Free) */}
-                  {testResult.smtpOk && !testResult.imapOk && (
-                    <div className="p-3.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs space-y-2 text-amber-900 dark:text-amber-200">
-                      <div className="flex items-start gap-2">
-                        <AlertTriangle size={15} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                        <div>
-                          <div className="font-semibold text-amber-800 dark:text-amber-300">
-                            Your mail provider plan may not include IMAP (for example Zoho Free). Sending works, but replies and bounces can&apos;t be detected from this account.
-                          </div>
-                        </div>
+                  {/* IMAP Result */}
+                  <div
+                    className={`p-3 rounded-lg border text-xs flex items-start gap-2 ${
+                      testResult.imapOk
+                        ? "bg-emerald-500/10 border-emerald-500/30"
+                        : "bg-rose-500/10 border-rose-500/30"
+                    }`}
+                  >
+                    {testResult.imapOk ? (
+                      <CheckCircle2 size={14} className="text-emerald-500 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertCircle size={14} className="text-rose-500 shrink-0 mt-0.5" />
+                    )}
+                    <div>
+                      <div className={`font-semibold ${
+                        testResult.imapOk
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-rose-600 dark:text-rose-400"
+                      }`}>
+                        {testResult.imapOk
+                          ? "✓ IMAP Verified (Reply Detection Ready)"
+                          : "✗ IMAP Failed (Required for Reply Detection)"}
                       </div>
-
-                      <div className="pl-6 pt-1 text-[11px] space-y-1.5 border-t border-amber-500/20 text-muted">
-                        <div className="font-medium text-fg">Three ways to resolve this:</div>
-                        <div className="flex items-start gap-1.5">
-                          <span className="font-bold text-amber-600 dark:text-amber-400">1.</span>
-                          <span><strong>Provider Paid Plan:</strong> Upgrade your provider plan (e.g. Zoho Mail Lite / Workplace) to enable IMAP access.</span>
+                      {!testResult.imapOk && (testResult.imapError || testResult.imapWarn) && (
+                        <div className="text-muted mt-1 leading-relaxed">
+                          {testResult.imapError || testResult.imapWarn}
                         </div>
-                        <div className="flex items-start gap-1.5">
-                          <span className="font-bold text-amber-600 dark:text-amber-400">2.</span>
-                          <span><strong>Separate Reply Inbox:</strong> After saving, open Account Settings and select a connected Gmail or other inbox as the &quot;Reply Inbox&quot;.</span>
-                        </div>
-                        <div className="flex items-start gap-1.5">
-                          <span className="font-bold text-amber-600 dark:text-amber-400">3.</span>
-                          <span><strong>Send via Gmail:</strong> Connect via 1-Click Google OAuth or Gmail App Password for full sending &amp; reply detection.</span>
-                        </div>
-                      </div>
+                      )}
                     </div>
-                  )}
+                  </div>
                 </div>
               )}
 
@@ -1633,10 +1725,10 @@ export function EmailAccountsManager({
                   variant="secondary"
                   size="sm"
                   onClick={handleModalTestConnection}
-                  disabled={modalTesting || !smtpHost.trim() || !email.trim() || !password}
+                  disabled={modalTesting || !smtpHost.trim() || !imapHost.trim() || !email.trim() || !password}
                   icon={<RefreshCw size={12} className={modalTesting ? "animate-spin" : ""} />}
                 >
-                  {modalTesting ? "Testing..." : "Test Connection"}
+                  {modalTesting ? "Testing SMTP & IMAP..." : "Test SMTP & IMAP"}
                 </Button>
 
                 <div className="flex items-center gap-2">
@@ -1652,9 +1744,13 @@ export function EmailAccountsManager({
                     type="submit"
                     variant="primary"
                     size="sm"
-                    disabled={saving || !email.trim() || !password || !smtpHost.trim()}
+                    disabled={saving || !email.trim() || !password || !smtpHost.trim() || !imapHost.trim()}
                   >
-                    {saving ? "Saving..." : "Save Inbox"}
+                    {saving
+                      ? "Verifying & Saving..."
+                      : reconnectAccountId
+                        ? "Test & Reconnect"
+                        : "Test & Save Inbox"}
                   </Button>
                 </div>
               </div>
@@ -1756,10 +1852,10 @@ export function EmailAccountsManager({
                   >
                     <option value="">-- No separate reply inbox (use account&apos;s own IMAP) --</option>
                     {accounts
-                      .filter((a) => a.id !== editingAccount.id)
+                      .filter((a) => a.id !== editingAccount.id && a.provider !== "gmail_api")
                       .map((a) => (
                         <option key={a.id} value={a.id}>
-                          {a.label || a.from_email} ({a.from_email}) {a.provider === "gmail_api" ? "· Google OAuth" : "· IMAP"}
+                          {a.label || a.from_email} ({a.from_email}) · IMAP
                         </option>
                       ))}
                   </select>
