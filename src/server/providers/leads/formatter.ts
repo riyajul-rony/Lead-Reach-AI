@@ -1,4 +1,5 @@
 import { formatSocialUrl, normalizeAndRankLeadEmails } from "./enrichment";
+import { normalizeMetaAdStartDateIso } from "@/lib/meta-ads-date";
 
 /**
  * Standardizes raw database lead records into the 18-attribute comprehensive structure
@@ -117,7 +118,9 @@ export function formatLeadRecord(r: any, locationHint = "") {
     ad_snippet: r.extra?.ad_snippet || undefined,
     ad_library_url: r.extra?.ad_library_url || undefined,
     platforms: r.extra?.platforms || undefined,
-    start_date: r.extra?.start_date || undefined,
+    start_date: normalizeMetaAdStartDateIso(
+      r.extra?.start_date || r.extra?.first_seen_date || r.extra?.ads?.[0]?.startDate
+    ),
     decision_makers: r.extra?.decision_makers || [],
     company_size: r.extra?.company_size || undefined,
     industry: r.extra?.industry || r.business_type || undefined,

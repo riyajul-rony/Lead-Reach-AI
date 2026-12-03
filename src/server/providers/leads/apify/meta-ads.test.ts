@@ -1,6 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { logger } from "@/server/logger";
 import {
+  parseMetaAdStartDate,
+  computeMetaAdRunningDays,
+  formatMetaAdStartDate,
+  resolveLeadRunningDays,
+  resolveLeadStartDateRaw,
+} from "@/lib/meta-ads-date";
+import {
   buildMetaAdsLibraryUrl,
   extractDomainFromUrl,
   groupAdsByAdvertiser,
@@ -314,6 +321,116 @@ describe("Meta Ads Library Adapter", () => {
       // Non-local-business English query also avoids over-filtering normal advertisers
       const saasScore = scoreMetaAdRelevance(grouped[0], "enterprise growth");
       expect(saasScore.keep).toBe(true);
+    });
+  });
+
+  describe("Meta Ads start date parsing and display helpers (Prompt 06 / B-05b)", () => {
+    const fixedNow = new Date("2026-12-03T12:00:00.000Z");
+
+    it("parses Unix seconds, Unix milliseconds, ISO strings, and rejects null, zero, 1970, and future dates", () => {
+      // 1. Unix seconds (2026-11-23T12:00:00Z = 1795435200) -> 10 days ago
+      const tenDaysAgoSec = Math.floor(new Date("2026-11-23T12:00:00.000Z").getTime() / 1000);
+      expect(parseMetaAdStartDate(tenDaysAgoSec, fixedNow)?.toISOString()).toBe("2026-11-23T12:00:00.000Z");
+      expect(parseMetaAdStartDate(String(tenDaysAgoSec), fixedNow)?.toISOString()).toBe("2026-11-23T12:00:00.000Z");
+      expect(computeMetaAdRunningDays(tenDaysAgoSec, fixedNow)).toBe(10);
+      expect(formatMetaAdStartDate(tenDaysAgoSec, fixedNow)).toBe("11/23/2026");
+
+      // 2. Unix milliseconds (5 days ago)
+      const fiveDaysAgoMs = new Date("2026-11-28T12:00:00.000Z").getTime();
+      expect(parseMetaAdStartDate(fiveDaysAgoMs, fixedNow)?.toISOString()).toBe("2026-11-28T12:00:00.000Z");
+      expect(computeMetaAdRunningDays(fiveDaysAgoMs, fixedNow)).toBe(5);
+      expect(formatMetaAdStartDate(fiveDaysAgoMs, fixedNow)).toBe("11/28/2026");
+
+      // 3. ISO date strings (same-day or past)
+      expect(parseMetaAdStartDate("2026-11-03", fixedNow)?.toISOString()).toBe("2026-11-03T00:00:00.000Z");
+      expect(computeMetaAdRunningDays("2026-11-03", fixedNow)).toBe(30);
+      expect(formatMetaAdStartDate("2026-11-03", fixedNow)).toBe("11/3/2026");
+
+      // 4. Null, undefined, empty, zero, 1970, invalid -> null / undefined / "Unknown" (never 1970)
+      for (const bad of [null, undefined, "", "   ", 0, "0", -100, "not-a-date", "1970-01-22T00:00:00Z", 1800000]) {
+        expect(parseMetaAdStartDate(bad, fixedNow)).toBeNull();
+        expect(computeMetaAdRunningDays(bad, fixedNow)).toBeUndefined();
+        expect(formatMetaAdStartDate(bad, fixedNow)).toBe("Unknown");
+        expect(formatMetaAdStartDate(bad, fixedNow)).not.toContain("1970");
+      }
+
+      // 5. Future dates (later than today) -> treated as invalid ("Unknown")
+      expect(parseMetaAdStartDate("2026-12-04T00:00:00.000Z", fixedNow)).toBeNull();
+      expect(parseMetaAdStartDate("2099-01-01", fixedNow)).toBeNull();
+      expect(formatMetaAdStartDate("2099-01-01", fixedNow)).toBe("Unknown");
+      expect(computeMetaAdRunningDays("2099-01-01", fixedNow)).toBeUndefined();
+    });
+
+    it("handles seconds, milliseconds, ISO, null, and future dates in groupAdsByAdvertiser", () => {
+      const recentSec = Math.floor((Date.now() - 7 * 86400_000) / 1000);
+      const recentMs = Date.now() - 14 * 86400_000;
+      const isoTenDaysAgo = new Date(Date.now() - 10 * 86400_000).toISOString().slice(0, 10);
+      const futureDate = new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10);
+
+      const grouped = groupAdsByAdvertiser(
+        [
+          { snapshot: { page_id: "p-sec", page_name: "Sec Gym" }, start_date: recentSec },
+          { snapshot: { page_id: "p-ms", page_name: "Ms Gym" }, start_date: recentMs },
+          { snapshot: { page_id: "p-iso", page_name: "Iso Gym" }, start_date: isoTenDaysAgo },
+          { snapshot: { page_id: "p-null", page_name: "Null Gym" }, start_date: null },
+          { snapshot: { page_id: "p-zero", page_name: "Zero Gym" }, start_date: 0 },
+          { snapshot: { page_id: "p-future", page_name: "Future Gym" }, start_date: futureDate },
+        ],
+        "gym",
+        "US",
+        true
+      );
+
+      const byId = new Map(grouped.map((g) => [g.pageId, g]));
+      expect(byId.get("p-sec")?.runningDays).toBeGreaterThanOrEqual(6);
+      expect(byId.get("p-sec")?.runningDays).toBeLessThanOrEqual(8);
+      expect(byId.get("p-sec")?.firstSeenDate).not.toContain("1970");
+
+      expect(byId.get("p-ms")?.runningDays).toBeGreaterThanOrEqual(13);
+      expect(byId.get("p-ms")?.runningDays).toBeLessThanOrEqual(15);
+
+      expect(byId.get("p-iso")?.runningDays).toBeGreaterThanOrEqual(9);
+      expect(byId.get("p-iso")?.runningDays).toBeLessThanOrEqual(11);
+
+      expect(byId.get("p-null")?.firstSeenDate).toBeUndefined();
+      expect(byId.get("p-null")?.runningDays).toBeUndefined();
+
+      expect(byId.get("p-zero")?.firstSeenDate).toBeUndefined();
+      expect(byId.get("p-zero")?.runningDays).toBeUndefined();
+
+      expect(byId.get("p-future")?.firstSeenDate).toBeUndefined();
+      expect(byId.get("p-future")?.runningDays).toBeUndefined();
+    });
+
+    it("resolves existing saved leads with bad stored dates (e.g. 20768d / 1970) as Unknown without migration", () => {
+      const badStoredLead = {
+        company_name: "Legacy Bad Date Co",
+        extra: {
+          first_seen_date: "1970-01-22T00:00:00.000Z",
+          running_days: 20768,
+          ads: [{ startDate: 0 }],
+        },
+      };
+      expect(formatMetaAdStartDate(resolveLeadStartDateRaw(badStoredLead), fixedNow)).toBe("Unknown");
+      expect(resolveLeadRunningDays(badStoredLead, fixedNow)).toBeUndefined();
+
+      const legacyBogusDaysOnly = {
+        company_name: "Legacy Unseen Date Co",
+        extra: {
+          running_days: 20768,
+        },
+      };
+      expect(resolveLeadRunningDays(legacyBogusDaysOnly, fixedNow)).toBeUndefined();
+
+      const legacySecondsStored = {
+        company_name: "Legacy Seconds Co",
+        extra: {
+          first_seen_date: Math.floor(new Date("2026-11-18T12:00:00.000Z").getTime() / 1000),
+          running_days: 20768,
+        },
+      };
+      expect(formatMetaAdStartDate(resolveLeadStartDateRaw(legacySecondsStored), fixedNow)).toBe("11/18/2026");
+      expect(resolveLeadRunningDays(legacySecondsStored, fixedNow)).toBe(15);
     });
   });
 });
