@@ -160,6 +160,7 @@ export default async function OutreachOverviewPage({
           initialReplies={initialReplies}
           totalRepliesCount={totalRepliesCount}
           trialExpired={trialExpired}
+          initialActiveTab={sp?.tab === "replies" ? "replies" : "campaigns"}
         />
       </Suspense>
     </div>
