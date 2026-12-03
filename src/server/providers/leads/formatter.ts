@@ -182,8 +182,8 @@ export function formatLeadRecord(r: any, locationHint = "") {
       r.extra?.start_date || r.extra?.first_seen_date || r.extra?.ads?.[0]?.startDate
     ),
     decision_makers: formattedDecisionMakers,
-    company_size: r.extra?.company_size || undefined,
-    industry: r.extra?.industry || r.business_type || undefined,
+    company_size: r.extra?.company_size || (isLinkedInLead ? "Unknown" : undefined),
+    industry: r.extra?.industry || (isLinkedInLead ? (r.business_type && r.business_type !== "B2B" ? r.business_type : "Unknown") : r.business_type) || undefined,
     extra: formattedExtra,
   };
 }

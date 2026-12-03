@@ -8,6 +8,12 @@ import {
   classifyLeadSeniority,
   orderDecisionMakersByPrimaryPriority,
 } from "@/lib/seniority-classifier";
+import {
+  extractLinkedInCompanyIdentity,
+  matchesExistingCompanyGroup,
+  resolveCompanyMetadataFromSource,
+  type LinkedInCompanyIdentity,
+} from "@/lib/linkedin-company";
 
 export const DEFAULT_B2B_ACTOR_ID =
   "disarming_screw-owner/1-2-000-leads-apollo-scraper-replacement-b2b-b2c-leads";
@@ -367,6 +373,9 @@ export interface GroupedCompanyLead {
   industry?: string;
   companySize?: string;
   companyLinkedinUrl?: string;
+  companyLinkedinId?: string;
+  companyMetaConfidence?: string;
+  companyMetaSource?: string;
   decision_makers: Array<{
     name: string;
     title: string;
@@ -380,14 +389,15 @@ export interface GroupedCompanyLead {
 }
 
 /**
- * Groups flat person lead records by company domain or company name,
- * building rich company intelligence with an array of verified decision makers.
+ * Groups flat person lead records by canonical LinkedIn Company ID, LinkedIn Company URL,
+ * or non-conflicting company domain (never by company name alone) and preserves source
+ * company size and industry without guessing from search filters.
  */
 export function groupPersonLeadsByCompany(
   rawItems: any[],
   fallback?: { rawLoc?: string; country?: string; detectedCity?: string; detectedState?: string; industry?: string; companySize?: string }
 ): GroupedCompanyLead[] {
-  const groupedMap = new Map<string, GroupedCompanyLead>();
+  const groups: Array<{ identity: LinkedInCompanyIdentity; data: GroupedCompanyLead }> = [];
 
   for (const item of rawItems) {
     if (!item) continue;
@@ -413,9 +423,15 @@ export function groupPersonLeadsByCompany(
     const email = item.email || item.personal_email || item.businessEmail || undefined;
     const phone = item.mobile_phone || item.work_direct_phone || item.corporate_phone || item.phone || item.mobile_number || item.company_phone || undefined;
     const linkedin = item.person_linkedin_url || item.linkedin || item.linkedinUrl || item.profileUrl || undefined;
-    const companyLinkedin = item.company_linkedin_url || item.company_linkedin || item.companyLinkedinUrl || undefined;
 
-    const groupKey = domain ? domain.toLowerCase().replace(/^www\./, "").replace(/^https?:\/\//, "").replace(/\/.*$/, "") : companyName.toLowerCase();
+    const resolvedMeta = resolveCompanyMetadataFromSource(item);
+    const incomingIdentity = resolvedMeta.identity;
+    const companyLinkedin =
+      incomingIdentity.linkedinCompanyUrl ||
+      item.company_linkedin_url ||
+      item.company_linkedin ||
+      item.companyLinkedinUrl ||
+      undefined;
 
     const dmRecord = {
       name: fullName,
@@ -428,36 +444,68 @@ export function groupPersonLeadsByCompany(
       isVerifiedRole: true,
     };
 
-    if (!groupedMap.has(groupKey)) {
+    const existingGroup = groups.find((g) =>
+      matchesExistingCompanyGroup(g.identity, incomingIdentity)
+    );
+
+    if (!existingGroup) {
       const dms = fullName ? [dmRecord] : [];
       let formattedWebsite = domain;
       if (formattedWebsite && !formattedWebsite.startsWith("http")) {
         formattedWebsite = `https://${formattedWebsite}`;
       }
 
-      groupedMap.set(groupKey, {
-        companyName,
-        companyDomain: domain,
-        website: formattedWebsite,
-        city: item.company_city || item.city || fallback?.detectedCity || undefined,
-        state: item.company_state || item.state || fallback?.detectedState || undefined,
-        country: item.company_country || item.country || fallback?.country || "US",
-        industry: item.industry || item.company_industry || fallback?.industry || undefined,
-        companySize: item.employees || item.company_size || item.size || item.employeeCount || fallback?.companySize || undefined,
-        companyLinkedinUrl: companyLinkedin ? (companyLinkedin.startsWith("http") ? companyLinkedin : `https://${companyLinkedin}`) : undefined,
-        decision_makers: dms,
+      groups.push({
+        identity: { ...incomingIdentity },
+        data: {
+          companyName,
+          companyDomain: domain || incomingIdentity.domain,
+          website: formattedWebsite,
+          city: item.company_city || item.city || fallback?.detectedCity || undefined,
+          state: item.company_state || item.state || fallback?.detectedState || undefined,
+          country: item.company_country || item.country || fallback?.country || "US",
+          industry: resolvedMeta.industry,
+          companySize: resolvedMeta.companySize,
+          companyLinkedinUrl: companyLinkedin
+            ? companyLinkedin.startsWith("http")
+              ? companyLinkedin
+              : `https://${companyLinkedin}`
+            : undefined,
+          companyLinkedinId: incomingIdentity.linkedinCompanyId,
+          companyMetaConfidence: resolvedMeta.confidence,
+          companyMetaSource: resolvedMeta.sourceLabel,
+          decision_makers: dms,
+        },
       });
     } else {
-      const existing = groupedMap.get(groupKey)!;
-      if (fullName && !existing.decision_makers.some((dm) => dm.name.toLowerCase() === fullName.toLowerCase())) {
-        existing.decision_makers.push(dmRecord);
+      // Backfill LinkedIn ID/URL onto group identity if first item lacked it and shared domain safely
+      if (!existingGroup.identity.linkedinCompanyId && incomingIdentity.linkedinCompanyId) {
+        existingGroup.identity.linkedinCompanyId = incomingIdentity.linkedinCompanyId;
+        existingGroup.data.companyLinkedinId = incomingIdentity.linkedinCompanyId;
+      }
+      if (!existingGroup.identity.linkedinCompanySlug && incomingIdentity.linkedinCompanySlug) {
+        existingGroup.identity.linkedinCompanySlug = incomingIdentity.linkedinCompanySlug;
+      }
+      if (!existingGroup.data.companyLinkedinUrl && companyLinkedin) {
+        existingGroup.data.companyLinkedinUrl = companyLinkedin.startsWith("http")
+          ? companyLinkedin
+          : `https://${companyLinkedin}`;
+      }
+      if (existingGroup.data.companySize === "Unknown" && resolvedMeta.companySize !== "Unknown") {
+        existingGroup.data.companySize = resolvedMeta.companySize;
+      }
+      if (existingGroup.data.industry === "Unknown" && resolvedMeta.industry !== "Unknown") {
+        existingGroup.data.industry = resolvedMeta.industry;
+      }
+      if (fullName && !existingGroup.data.decision_makers.some((dm) => dm.name.toLowerCase() === fullName.toLowerCase())) {
+        existingGroup.data.decision_makers.push(dmRecord);
       }
     }
   }
 
-  return Array.from(groupedMap.values()).map((comp) => ({
-    ...comp,
-    decision_makers: orderDecisionMakersByPrimaryPriority(comp.decision_makers),
+  return groups.map((g) => ({
+    ...g.data,
+    decision_makers: orderDecisionMakersByPrimaryPriority(g.data.decision_makers),
   }));
 }
 
@@ -610,33 +658,33 @@ export async function searchB2BLeadsApify(
         const companyLinkedin = item.company_linkedin_url || item.company_linkedin || undefined;
         const loc = [item.city, item.state, item.country].filter(Boolean).join(", ") || options.location || "US";
 
+        const resolvedMeta = resolveCompanyMetadataFromSource(item);
+
         return {
           name: fullName || undefined,
           jobTitle: title || undefined,
           seniority,
           companyName,
-          companyDomain: domain,
+          companyDomain: domain || resolvedMeta.identity.domain,
           email,
           emailStatus: item.email_status || (email ? "valid" : undefined),
           phone,
           linkedinUrl: linkedin ? (linkedin.startsWith("http") ? linkedin : `https://${linkedin}`) : undefined,
           companyLinkedinUrl: companyLinkedin ? (companyLinkedin.startsWith("http") ? companyLinkedin : `https://${companyLinkedin}`) : undefined,
           location: loc,
-          industry: item.industry || item.company_industry || options.industry || undefined,
-          companySize: item.employees || item.company_size || options.companySize || undefined,
+          industry: resolvedMeta.industry,
+          companySize: resolvedMeta.companySize,
         };
       });
 
     const groupedCompanies = groupPersonLeadsByCompany(rawItems, {
       country: options.country || "US",
-      industry: options.industry,
-      companySize: options.companySize,
     });
 
     const leads: RawLead[] = groupedCompanies.map((comp) => {
       const primaryDm = comp.decision_makers[0];
       return {
-        sourceRef: primaryDm?.profileUrl || comp.companyDomain || `b2b_${Math.random().toString(36).slice(2, 9)}`,
+        sourceRef: primaryDm?.profileUrl || comp.companyLinkedinId || comp.companyDomain || `b2b_${Math.random().toString(36).slice(2, 9)}`,
         companyName: comp.companyName,
         website: comp.website,
         email: primaryDm?.email,
@@ -644,7 +692,7 @@ export async function searchB2BLeadsApify(
         phoneE164: primaryDm?.phone,
         city: comp.city,
         country: comp.country,
-        businessType: comp.industry || "B2B",
+        businessType: comp.industry && comp.industry !== "Unknown" ? comp.industry : "Unknown",
         linkedinUrl: comp.companyLinkedinUrl || primaryDm?.profileUrl,
         extra: {
           founder_name: primaryDm?.name,
@@ -653,8 +701,11 @@ export async function searchB2BLeadsApify(
           founder_email: primaryDm?.email,
           founder_phones: primaryDm?.phone ? [primaryDm.phone] : [],
           founder_socials: primaryDm?.profileUrl ? [primaryDm.profileUrl] : [],
-          company_size: comp.companySize,
-          industry: comp.industry,
+          company_size: comp.companySize || "Unknown",
+          industry: comp.industry || "Unknown",
+          company_linkedin_id: comp.companyLinkedinId,
+          company_meta_confidence: comp.companyMetaConfidence,
+          company_meta_source: comp.companyMetaSource || "Source: LinkedIn Company",
           email_status: primaryDm?.emailStatus || (primaryDm?.email ? "valid" : undefined),
           linkedin_profile_url: primaryDm?.profileUrl,
           company_linkedin_url: comp.companyLinkedinUrl,

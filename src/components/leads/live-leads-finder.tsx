@@ -2703,16 +2703,15 @@ export function LiveLeadsFinder({
                       {/* 2. Company Size & Web (col-span-2) */}
                       <div className="lg:col-span-2 space-y-1.5 min-w-0">
                         <div className="lg:hidden text-[10px] uppercase font-bold text-muted">Company Info:</div>
-                        {(l.company_size || l.extra?.company_size) && (
-                          <div className="badge border-border text-muted text-[10px] px-2 py-0.5 font-mono">
-                            {l.company_size || l.extra?.company_size}
-                          </div>
-                        )}
-                        {(l.industry || l.extra?.industry) && (
-                          <div className="badge border-brand/30 text-brand bg-brand/5 text-[10px] px-2 py-0.5 truncate max-w-[150px]">
-                            {l.industry || l.extra?.industry}
-                          </div>
-                        )}
+                        <div className="badge border-border text-muted text-[10px] px-2 py-0.5 font-mono">
+                          {l.company_size || l.extra?.company_size || "Unknown"}
+                        </div>
+                        <div className="badge border-brand/30 text-brand bg-brand/5 text-[10px] px-2 py-0.5 truncate max-w-[150px]">
+                          {l.industry || l.extra?.industry || "Unknown"}
+                        </div>
+                        <div className="text-[9px] text-muted/80 bg-surface-2 border border-border px-1.5 py-0.5 rounded inline-block">
+                          {l.extra?.company_meta_source || "Source: LinkedIn"}
+                        </div>
                         {(l.company_website || l.website) && (
                           <a
                             href={l.company_website || l.website}
@@ -3044,17 +3043,16 @@ export function LiveLeadsFinder({
                             {l.company_name}
                           </div>
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            {(l.company_size || l.extra?.company_size) && (
-                              <span className="badge border-border text-muted text-[10px] px-2 py-0.5 font-mono inline-flex items-center gap-1">
-                                <Building2 size={9} />
-                                {l.company_size || l.extra?.company_size}
-                              </span>
-                            )}
-                            {(l.industry || l.extra?.industry) && (
-                              <span className="badge border-brand/30 text-brand bg-brand/5 text-[10px] px-2 py-0.5 truncate max-w-[140px]">
-                                {l.industry || l.extra?.industry}
-                              </span>
-                            )}
+                            <span className="badge border-border text-muted text-[10px] px-2 py-0.5 font-mono inline-flex items-center gap-1">
+                              <Building2 size={9} />
+                              {l.company_size || l.extra?.company_size || "Unknown"}
+                            </span>
+                            <span className="badge border-brand/30 text-brand bg-brand/5 text-[10px] px-2 py-0.5 truncate max-w-[140px]">
+                              {l.industry || l.extra?.industry || "Unknown"}
+                            </span>
+                            <span className="text-[9px] text-muted/80 bg-surface-2 border border-border px-1.5 py-0.5 rounded font-medium">
+                              {l.extra?.company_meta_source || "Source: LinkedIn"}
+                            </span>
                           </div>
                           <div className="flex items-center gap-2 text-[11px] flex-wrap">
                             {(l.company_website || l.website) && (
@@ -4075,16 +4073,26 @@ export function LiveLeadsFinder({
 
                   <div>
                     <span className="text-muted block text-[11px] mb-1">Industry</span>
-                    <span className="badge border-brand/30 text-brand bg-brand/5 text-[10px] px-2 py-0.5">
-                      {selectedLead.industry || selectedLead.extra?.industry || "B2B / Technology"}
-                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="badge border-brand/30 text-brand bg-brand/5 text-[10px] px-2 py-0.5">
+                        {selectedLead.industry || selectedLead.extra?.industry || "Unknown"}
+                      </span>
+                      <span className="text-[9px] text-muted bg-surface-2 border border-border px-1.5 py-0.5 rounded">
+                        {selectedLead.extra?.company_meta_source || "Source: LinkedIn"}
+                      </span>
+                    </div>
                   </div>
 
                   <div>
                     <span className="text-muted block text-[11px] mb-1">Company Size (Employee Count)</span>
-                    <span className="badge border-border text-muted text-[10px] px-2 py-0.5 font-mono">
-                      {selectedLead.company_size || selectedLead.extra?.company_size || "Not specified"}
-                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="badge border-border text-muted text-[10px] px-2 py-0.5 font-mono">
+                        {selectedLead.company_size || selectedLead.extra?.company_size || "Unknown"}
+                      </span>
+                      <span className="text-[9px] text-muted bg-surface-2 border border-border px-1.5 py-0.5 rounded">
+                        {selectedLead.extra?.company_meta_source || "Source: LinkedIn"}
+                      </span>
+                    </div>
                   </div>
 
                   <div>
