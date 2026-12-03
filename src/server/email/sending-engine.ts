@@ -839,6 +839,23 @@ export async function sendSingleRecipientEmail(recipientId: string) {
       },
     });
 
+    // Monotonic campaign/step send counters (independent of recipient status transitions)
+    try {
+      await db.outreach_campaigns.update({
+        where: { id: campaign.id },
+        data: {
+          dispatched_count: { increment: 1 },
+          ...(currentStep === 0 ? { initial_sent_count: { increment: 1 } } : {}),
+        },
+      });
+      if (currentStep > 0 && db.campaign_steps?.updateMany) {
+        await db.campaign_steps.updateMany({
+          where: { campaign_id: campaign.id, step_no: currentStep },
+          data: { sent_count: { increment: 1 } },
+        });
+      }
+    } catch {}
+
     // Reconcile daily capacity reservation & initialize ramp start timestamp on first campaign send
     commitAccountDailyCapacity(reservedSlot);
     await ensureAccountRampStarted(account);

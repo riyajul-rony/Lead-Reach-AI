@@ -35,6 +35,8 @@ export interface CampaignSummary {
   totalRecipients: number;
   queuedCount: number;
   sentCount: number;
+  dispatchedCount?: number;
+  initialSentCount?: number;
   repliesCount: number;
   bouncedCount: number;
   unsubscribedCount: number;
@@ -118,13 +120,16 @@ export function OutreachDashboard({
 
   // Compute aggregate stats across all campaigns
   const totalCampaigns = campaigns.length;
-  const totalSent = campaigns.reduce((acc, c) => acc + (c.sentCount || 0), 0);
+  const totalSent = campaigns.reduce((acc, c) => acc + ((c.dispatchedCount ?? c.sentCount) || 0), 0);
+  const totalReached = campaigns.reduce((acc, c) => acc + ((c.initialSentCount ?? c.sentCount) || 0), 0);
   const totalReplies = campaigns.reduce((acc, c) => acc + (c.repliesCount || 0), 0);
   const totalBounces = campaigns.reduce((acc, c) => acc + (c.bouncedCount || 0), 0);
   const totalUnsubscribed = campaigns.reduce((acc, c) => acc + (c.unsubscribedCount || 0), 0);
 
-  const avgReplyRate = totalSent > 0 ? ((totalReplies / totalSent) * 100).toFixed(1) : "0.0";
-  const avgBounceRate = totalSent > 0 ? ((totalBounces / totalSent) * 100).toFixed(1) : "0.0";
+  const rateDenominator = totalReached > 0 ? totalReached : totalSent;
+  const avgReplyRate = rateDenominator > 0 ? ((totalReplies / rateDenominator) * 100).toFixed(1) : "0.0";
+  const avgBounceRate = rateDenominator > 0 ? ((totalBounces / rateDenominator) * 100).toFixed(1) : "0.0";
+  const avgUnsubscribeRate = rateDenominator > 0 ? ((totalUnsubscribed / rateDenominator) * 100).toFixed(1) : "0.0";
 
   // Filter campaigns
   const filteredCampaigns = campaigns.filter((c) => {
@@ -312,7 +317,7 @@ export function OutreachDashboard({
                 <UserX size={15} />
               </div>
               <div className="text-2xl font-bold text-fg">{totalUnsubscribed}</div>
-              <p className="text-[11px] text-muted">Auto-suppressed safely</p>
+              <p className="text-[11px] text-muted">{avgUnsubscribeRate}% unsubscribed · Auto-suppressed</p>
             </div>
           </div>
 
@@ -463,9 +468,12 @@ export function OutreachDashboard({
             ) : (
               <div className="divide-y divide-border">
                 {filteredCampaigns.map((c) => {
+                  const initialSent = (c.initialSentCount ?? c.sentCount) || 0;
+                  const dispatched = (c.dispatchedCount ?? c.sentCount) || 0;
+                  const rowDenominator = initialSent > 0 ? initialSent : dispatched;
                   const progressPct =
                     c.totalRecipients > 0
-                      ? Math.min(100, Math.round((c.sentCount / c.totalRecipients) * 100))
+                      ? Math.min(100, Math.round((initialSent / c.totalRecipients) * 100))
                       : 0;
 
                   const isRunning = c.status === "running";
@@ -534,8 +542,8 @@ export function OutreachDashboard({
                         <div className="space-y-1 max-w-md">
                           <div className="flex items-center justify-between text-[11px] text-muted">
                             <span>
-                              Progress: <strong className="text-fg">{c.sentCount}</strong> /{" "}
-                              {c.totalRecipients} sent
+                              Dispatched: <strong className="text-fg">{dispatched}</strong> ({initialSent} /{" "}
+                              {c.totalRecipients} leads)
                             </span>
                             <span className="font-semibold text-fg">{progressPct}%</span>
                           </div>
@@ -552,9 +560,9 @@ export function OutreachDashboard({
                           <span className="flex items-center gap-1">
                             <CheckCircle2 size={12} className="text-emerald-500" />
                             <strong className="text-fg">{c.repliesCount}</strong> replies
-                            {c.sentCount > 0 && (
+                            {rowDenominator > 0 && (
                               <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">
-                                ({((c.repliesCount / c.sentCount) * 100).toFixed(1)}%)
+                                ({((c.repliesCount / rowDenominator) * 100).toFixed(1)}%)
                               </span>
                             )}
                           </span>
@@ -562,6 +570,12 @@ export function OutreachDashboard({
                             <span className="flex items-center gap-1 text-danger font-medium">
                               <AlertTriangle size={12} />
                               {c.bouncedCount} bounced
+                            </span>
+                          )}
+                          {c.unsubscribedCount > 0 && (
+                            <span className="flex items-center gap-1 text-muted font-medium">
+                              <UserX size={12} />
+                              {c.unsubscribedCount} unsubscribed
                             </span>
                           )}
                           {c.failedCount > 0 && (

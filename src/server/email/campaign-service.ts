@@ -402,22 +402,35 @@ export async function getCampaignDetails(userId: string, campaignId: string) {
     take: 150,
   });
 
-  // Compute status metrics
-  const total = await db.campaign_recipients.count({ where: { campaign_id: campaignId } });
-  const queued = await db.campaign_recipients.count({ where: { campaign_id: campaignId, status: "queued" } });
-  const sending = await db.campaign_recipients.count({ where: { campaign_id: campaignId, status: "sending" } });
-  const sent = await db.campaign_recipients.count({ where: { campaign_id: campaignId, status: "sent" } });
-  const replied = await db.campaign_recipients.count({ where: { campaign_id: campaignId, status: "replied" } });
-  const bounced = await db.campaign_recipients.count({ where: { campaign_id: campaignId, status: "bounced" } });
-  const unsubscribed = await db.campaign_recipients.count({ where: { campaign_id: campaignId, status: "unsubscribed" } });
-  const failed = await db.campaign_recipients.count({ where: { campaign_id: campaignId, status: "failed" } });
-  const opened = await db.campaign_recipients.count({ where: { campaign_id: campaignId, open_count: { gt: 0 } } });
-  const clicked = await db.campaign_recipients.count({ where: { campaign_id: campaignId, click_count: { gt: 0 } } });
+  // Compute status metrics: dispatched & initialSent come from monotonic counters / immutable send log;
+  // replied, bounced, unsubscribed are separate outcome metrics.
+  const [
+    total,
+    queuedOnly,
+    sendingOnly,
+    replied,
+    bounced,
+    unsubscribed,
+    failed,
+    opened,
+    clicked,
+  ] = await Promise.all([
+    db.campaign_recipients.count({ where: { campaign_id: campaignId } }),
+    db.campaign_recipients.count({ where: { campaign_id: campaignId, status: "queued" } }),
+    db.campaign_recipients.count({ where: { campaign_id: campaignId, status: "sending" } }),
+    db.campaign_recipients.count({ where: { campaign_id: campaignId, status: "replied" } }),
+    db.campaign_recipients.count({ where: { campaign_id: campaignId, status: "bounced" } }),
+    db.campaign_recipients.count({ where: { campaign_id: campaignId, status: "unsubscribed" } }),
+    db.campaign_recipients.count({ where: { campaign_id: campaignId, status: "failed" } }),
+    db.campaign_recipients.count({ where: { campaign_id: campaignId, open_count: { gt: 0 } } }),
+    db.campaign_recipients.count({ where: { campaign_id: campaignId, click_count: { gt: 0 } } }),
+  ]);
+  const queued = queuedOnly + sendingOnly;
 
   const waitingStatus = await computeCampaignWaitingSummary({
     campaign,
-    queuedCount: queued,
-    sendingCount: sending,
+    queuedCount: queuedOnly,
+    sendingCount: sendingOnly,
   }).catch(() => ({ waitingSummary: null }));
 
   // Load sender accounts (strictly scoped and sanitized to strip encrypted credentials)
@@ -435,7 +448,44 @@ export async function getCampaignDetails(userId: string, campaignId: string) {
     }
   } catch {}
 
-  const followUpBlockStatus = getCampaignFollowUpBlockStatus(rawSenderAccounts, steps.length);
+  // Cross-check / fallback against immutable email_messages send log when monotonic counter is 0
+  let logDispatched = 0;
+  let logInitialSent = 0;
+  const logStepCounts = new Map<number, number>();
+  const recipientIds = recipients.map((r: any) => r.id).filter(Boolean);
+  if (recipientIds.length > 0 && db.email_messages?.findMany) {
+    try {
+      const sentMsgs = await db.email_messages.findMany({
+        where: {
+          recipient_id: { in: recipientIds },
+          direction: "out",
+          status: "sent",
+        },
+        select: { recipient_id: true, step_no: true },
+      });
+      const initialRecipientSet = new Set<string>();
+      for (const m of sentMsgs || []) {
+        logDispatched++;
+        const sNo = Number(m.step_no ?? 0);
+        logStepCounts.set(sNo, (logStepCounts.get(sNo) || 0) + 1);
+        if (sNo === 0 && m.recipient_id) {
+          initialRecipientSet.add(m.recipient_id);
+        }
+      }
+      logInitialSent = initialRecipientSet.size;
+    } catch {}
+  }
+
+  const dispatched = Math.max(Number(campaign.dispatched_count || 0), logDispatched);
+  const initialSent = Math.max(Number(campaign.initial_sent_count || 0), logInitialSent);
+  const reachedDenominator = initialSent > 0 ? initialSent : dispatched;
+
+  const stepsWithStats = steps.map((st: any) => ({
+    ...st,
+    sent_count: Math.max(Number(st.sent_count || 0), logStepCounts.get(Number(st.step_no)) || 0),
+  }));
+
+  const followUpBlockStatus = getCampaignFollowUpBlockStatus(rawSenderAccounts, stepsWithStats.length);
 
   // Load A/B test variant performance stats
   const variantStats = await getCampaignVariantStats(campaignId).catch(() => []);
@@ -445,21 +495,24 @@ export async function getCampaignDetails(userId: string, campaignId: string) {
     stats: {
       total,
       queued,
-      sent,
+      sent: dispatched,
+      dispatched,
+      initialSent,
       replied,
       bounced,
       unsubscribed,
       failed,
       opened,
       clicked,
-      replyRate: sent > 0 ? ((replied / sent) * 100).toFixed(1) : "0.0",
-      bounceRate: sent > 0 ? ((bounced / sent) * 100).toFixed(1) : "0.0",
-      openRate: sent > 0 ? ((opened / sent) * 100).toFixed(1) : "0.0",
-      clickRate: sent > 0 ? ((clicked / sent) * 100).toFixed(1) : "0.0",
+      replyRate: reachedDenominator > 0 ? ((replied / reachedDenominator) * 100).toFixed(1) : "0.0",
+      bounceRate: reachedDenominator > 0 ? ((bounced / reachedDenominator) * 100).toFixed(1) : "0.0",
+      unsubscribeRate: reachedDenominator > 0 ? ((unsubscribed / reachedDenominator) * 100).toFixed(1) : "0.0",
+      openRate: reachedDenominator > 0 ? ((opened / reachedDenominator) * 100).toFixed(1) : "0.0",
+      clickRate: reachedDenominator > 0 ? ((clicked / reachedDenominator) * 100).toFixed(1) : "0.0",
     },
     senderAccounts,
     recipients,
-    steps,
+    steps: stepsWithStats,
     variantStats,
     waitingStatus,
     followUpBlockStatus,
@@ -531,14 +584,17 @@ export async function listCampaigns(userId: string) {
 
   const campaignsWithStats = await Promise.all(
     campaigns.map(async (c: any) => {
-      const total = await db.campaign_recipients.count({ where: { campaign_id: c.id } });
-      const queued = await db.campaign_recipients.count({ where: { campaign_id: c.id, status: "queued" } });
-      const sent = await db.campaign_recipients.count({ where: { campaign_id: c.id, status: "sent" } });
-      const replied = await db.campaign_recipients.count({ where: { campaign_id: c.id, status: "replied" } });
-      const bounced = await db.campaign_recipients.count({ where: { campaign_id: c.id, status: "bounced" } });
-      const unsubscribed = await db.campaign_recipients.count({ where: { campaign_id: c.id, status: "unsubscribed" } });
-      const failed = await db.campaign_recipients.count({ where: { campaign_id: c.id, status: "failed" } });
-      const opened = await db.campaign_recipients.count({ where: { campaign_id: c.id, open_count: { gt: 0 } } });
+      const [total, queued, replied, bounced, unsubscribed, failed, opened] = await Promise.all([
+        db.campaign_recipients.count({ where: { campaign_id: c.id } }),
+        db.campaign_recipients.count({ where: { campaign_id: c.id, status: "queued" } }),
+        db.campaign_recipients.count({ where: { campaign_id: c.id, status: "replied" } }),
+        db.campaign_recipients.count({ where: { campaign_id: c.id, status: "bounced" } }),
+        db.campaign_recipients.count({ where: { campaign_id: c.id, status: "unsubscribed" } }),
+        db.campaign_recipients.count({ where: { campaign_id: c.id, status: "failed" } }),
+        db.campaign_recipients.count({ where: { campaign_id: c.id, open_count: { gt: 0 } } }),
+      ]);
+      const dispatched = Number(c.dispatched_count || 0);
+      const initialSent = Number(c.initial_sent_count || 0);
 
       const waitingStatus =
         c.status === "running"
@@ -561,7 +617,9 @@ export async function listCampaigns(userId: string) {
         ...c,
         totalRecipients: total,
         queuedCount: queued,
-        sentCount: sent,
+        sentCount: dispatched,
+        dispatchedCount: dispatched,
+        initialSentCount: initialSent,
         repliesCount: replied,
         bouncedCount: bounced,
         unsubscribedCount: unsubscribed,

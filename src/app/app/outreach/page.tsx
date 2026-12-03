@@ -104,6 +104,8 @@ export default async function OutreachOverviewPage({
     totalRecipients: c.totalRecipients || 0,
     queuedCount: c.queuedCount || 0,
     sentCount: c.sentCount || 0,
+    dispatchedCount: c.dispatchedCount ?? c.sentCount ?? 0,
+    initialSentCount: c.initialSentCount ?? c.sentCount ?? 0,
     repliesCount: c.repliesCount || 0,
     bouncedCount: c.bouncedCount || 0,
     unsubscribedCount: c.unsubscribedCount || 0,
