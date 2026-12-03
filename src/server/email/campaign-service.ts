@@ -118,16 +118,17 @@ export async function createOutreachCampaign(userId: string, input: CreateCampai
     validatedTrackingDomainId = td.id;
   }
 
-  // Verify accounts belong to user and are active
+  // Verify accounts belong to user, are active, and are not legacy OAuth mailboxes
   const userAccounts = await db.email_accounts.findMany({
     where: { user_id: userId, status: "active" },
   });
   const validAccountIds = userAccounts
+    .filter((a: any) => a.provider !== "gmail_api")
     .map((a: any) => a.id)
     .filter((id: string) => input.senderAccountIds.includes(id));
 
   if (validAccountIds.length === 0) {
-    throw new Error("No active sender email accounts selected");
+    throw new Error("No active SMTP/IMAP sender email accounts selected");
   }
 
   // Pre-launch Reply Detection Guard: block launch if follow-up steps exist but sender lacks reply detection
@@ -472,6 +473,14 @@ export async function listCampaigns(userId: string) {
       const failed = await db.campaign_recipients.count({ where: { campaign_id: c.id, status: "failed" } });
       const opened = await db.campaign_recipients.count({ where: { campaign_id: c.id, open_count: { gt: 0 } } });
 
+      const waitingStatus =
+        c.status === "running"
+          ? await computeCampaignWaitingSummary({
+              campaign: c,
+              queuedCount: queued,
+            }).catch(() => ({ waitingSummary: null }))
+          : { waitingSummary: null };
+
       return {
         ...c,
         totalRecipients: total,
@@ -482,6 +491,7 @@ export async function listCampaigns(userId: string) {
         unsubscribedCount: unsubscribed,
         failedCount: failed,
         openedCount: opened,
+        waitingSummary: waitingStatus.waitingSummary,
       };
     })
   );

@@ -526,6 +526,10 @@ class LocalDevMockDb {
       return localDevStore.getEmailAccounts((a) => {
         if (where?.user_id && a.user_id !== where.user_id) return false;
         if (where?.status && a.status !== where.status) return false;
+        if (where?.provider) {
+          if (where.provider?.not !== undefined && a.provider === where.provider.not) return false;
+          if (typeof where.provider === "string" && a.provider !== where.provider) return false;
+        }
         if (where?.warmup_enabled !== undefined && Boolean(a.warmup_enabled) !== Boolean(where.warmup_enabled)) return false;
         if (where?.id?.in && Array.isArray(where.id.in) && !where.id.in.includes(a.id)) return false;
         if (where?.OR && Array.isArray(where.OR)) {
@@ -625,7 +629,16 @@ class LocalDevMockDb {
             return false;
           }
         }
-        if (where?.assigned_account_id && r.assigned_account_id !== where.assigned_account_id) return false;
+        if (where?.assigned_account_id) {
+          if (where.assigned_account_id?.notIn && Array.isArray(where.assigned_account_id.notIn)) {
+            if (where.assigned_account_id.notIn.includes(r.assigned_account_id)) return false;
+          } else if (where.assigned_account_id?.in && Array.isArray(where.assigned_account_id.in)) {
+            if (!where.assigned_account_id.in.includes(r.assigned_account_id)) return false;
+          } else if (r.assigned_account_id !== where.assigned_account_id) {
+            return false;
+          }
+        }
+        if (where?.email && r.email.toLowerCase() !== String(where.email).toLowerCase()) return false;
         if (where?.sending_started_at?.lt) {
           if (!r.sending_started_at || new Date(r.sending_started_at) >= new Date(where.sending_started_at.lt)) return false;
         }
@@ -657,16 +670,37 @@ class LocalDevMockDb {
       return items;
     },
     findFirst: async ({ where }: any = {}) => {
-      return localDevStore.findRecipient(
-        (r) =>
-          (!where?.id || r.id === where.id) &&
-          (!where?.user_id || r.user_id === where.user_id) &&
-          (!where?.thread_message_id || r.thread_message_id === where.thread_message_id) &&
-          (!where?.unsubscribe_token || r.unsubscribe_token === where.unsubscribe_token) &&
-          (!where?.email || r.email.toLowerCase() === where.email.toLowerCase()) &&
-          (!where?.campaign_id || r.campaign_id === where.campaign_id) &&
-          (!where?.assigned_account_id || (where.assigned_account_id?.in ? where.assigned_account_id.in.includes(r.assigned_account_id) : r.assigned_account_id === where.assigned_account_id))
-      );
+      return localDevStore.findRecipient((r) => {
+        if (where?.id && r.id !== where.id) return false;
+        if (where?.user_id && r.user_id !== where.user_id) return false;
+        if (where?.thread_message_id) {
+          if (where.thread_message_id?.in && Array.isArray(where.thread_message_id.in)) {
+            if (!where.thread_message_id.in.includes(r.thread_message_id)) return false;
+          } else if (r.thread_message_id !== where.thread_message_id) {
+            return false;
+          }
+        }
+        if (where?.unsubscribe_token && r.unsubscribe_token !== where.unsubscribe_token) return false;
+        if (where?.email && r.email.toLowerCase() !== where.email.toLowerCase()) return false;
+        if (where?.campaign_id && r.campaign_id !== where.campaign_id) return false;
+        if (where?.assigned_account_id) {
+          if (where.assigned_account_id?.in && Array.isArray(where.assigned_account_id.in)) {
+            if (!where.assigned_account_id.in.includes(r.assigned_account_id)) return false;
+          } else if (r.assigned_account_id !== where.assigned_account_id) {
+            return false;
+          }
+        }
+        if (where?.OR && Array.isArray(where.OR)) {
+          const matchesAny = where.OR.some((branch: any) => {
+            if (branch.status && r.status !== branch.status) return false;
+            if (branch.replied_at === null && r.replied_at !== null && r.replied_at !== undefined) return false;
+            if (branch.next_followup_at?.not === null && !r.next_followup_at) return false;
+            return true;
+          });
+          if (!matchesAny) return false;
+        }
+        return true;
+      });
     },
     findUnique: async ({ where }: any = {}) => {
       return localDevStore.findRecipient((r) => (!where?.id || r.id === where.id) && (!where?.unsubscribe_token || r.unsubscribe_token === where.unsubscribe_token));
@@ -698,6 +732,15 @@ class LocalDevMockDb {
           if (where.status?.in && Array.isArray(where.status.in)) {
             if (!where.status.in.includes(r.status)) return false;
           } else if (r.status !== where.status) {
+            return false;
+          }
+        }
+        if (where?.assigned_account_id) {
+          if (where.assigned_account_id?.notIn && Array.isArray(where.assigned_account_id.notIn)) {
+            if (where.assigned_account_id.notIn.includes(r.assigned_account_id)) return false;
+          } else if (where.assigned_account_id?.in && Array.isArray(where.assigned_account_id.in)) {
+            if (!where.assigned_account_id.in.includes(r.assigned_account_id)) return false;
+          } else if (r.assigned_account_id !== where.assigned_account_id) {
             return false;
           }
         }
@@ -818,6 +861,13 @@ class LocalDevMockDb {
         if (where?.reply_category && m.reply_category !== where.reply_category) return false;
         if (where?.email_account_id && m.email_account_id !== where.email_account_id) return false;
         if (where?.recipient_id && m.recipient_id !== where.recipient_id) return false;
+        if (where?.message_id) {
+          if (where.message_id?.in && Array.isArray(where.message_id.in)) {
+            if (!where.message_id.in.includes(m.message_id)) return false;
+          } else if (m.message_id !== where.message_id) {
+            return false;
+          }
+        }
         return true;
       })[0] || null;
     },

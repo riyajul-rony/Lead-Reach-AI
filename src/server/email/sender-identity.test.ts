@@ -219,49 +219,40 @@ describe("Phase 6 Task 3: From Name (senderName) & {{sender_first_name}}", () =>
     expect(createJson.data.senderName).toBe("Alex Carter");
     expect(createJson.data.from_name).toBe("Alex Carter");
 
-    // Verify Gmail API From header formatting
-    const prevFetch = global.fetch;
-    global.fetch = fetchMock as any;
-    fetchMock.mockResolvedValue({ ok: true, json: async () => ({ id: "gmail-from-1" }) });
-    try {
-      const gmailAcc = await db.email_accounts.create({
-        data: {
-          user_id: userId,
-          provider: "gmail_api",
-          label: "Gmail Sender",
-          from_name: "Priya Nair",
-          from_email: `priya-${idx}@gmail.com`,
-          oauth_access_token_enc: encrypt("tok"),
-          oauth_expires_at: new Date(Date.now() + 3600 * 1000).toISOString(),
-          status: "active",
-        },
-      });
-      const camp = await createOutreachCampaign(userId, {
-        name: "Gmail From Test",
-        mode: "custom",
-        senderAccountIds: [gmailAcc.id],
-        recipientSource: "manual",
-        subjectTemplate: "Hello",
-        bodyTemplate: "Hi,\n\n{{sender_first_name}}",
-        timezone: "UTC",
-        recipients: [{ email: "lead@company.com", name: "Dana" }],
-      });
-      await db.outreach_campaigns.update({
-        where: { id: camp.campaign.id },
-        data: { status: "running" },
-      });
-      const rec = await db.campaign_recipients.findFirst({ where: { campaign_id: camp.campaign.id } });
-      await sendSingleRecipientEmail(rec.id);
+    // Verify Gmail App Password SMTP From header formatting
+    const gmailSmtpAcc = await createEmailAccount(userId, {
+      label: "Gmail Sender",
+      from_name: "Priya Nair",
+      from_email: `priya-${idx}@gmail.com`,
+      smtp_host: "smtp.gmail.com",
+      smtp_port: 587,
+      smtp_security: "tls",
+      smtp_username: `priya-${idx}@gmail.com`,
+      smtp_password: "abcdefghijklmnop",
+      imap_host: "imap.gmail.com",
+      imap_port: 993,
+      imap_security: "ssl",
+    });
+    const camp = await createOutreachCampaign(userId, {
+      name: "Gmail From Test",
+      mode: "custom",
+      senderAccountIds: [gmailSmtpAcc.id],
+      recipientSource: "manual",
+      subjectTemplate: "Hello",
+      bodyTemplate: "Hi,\n\n{{sender_first_name}}",
+      timezone: "UTC",
+      recipients: [{ email: "lead@company.com", name: "Dana" }],
+    });
+    await db.outreach_campaigns.update({
+      where: { id: camp.campaign.id },
+      data: { status: "running" },
+    });
+    const rec = await db.campaign_recipients.findFirst({ where: { campaign_id: camp.campaign.id } });
+    await sendSingleRecipientEmail(rec.id);
 
-      const reqInit = fetchMock.mock.calls[0][1];
-      const raw = Buffer.from(
-        JSON.parse(reqInit.body).raw.replace(/-/g, "+").replace(/_/g, "/"),
-        "base64"
-      ).toString("utf8");
-      expect(raw).toContain(`From: "Priya Nair" <priya-${idx}@gmail.com>`);
-    } finally {
-      global.fetch = prevFetch;
-    }
+    const lastCallMail = sentMailMock.mock.calls[sentMailMock.mock.calls.length - 1][0];
+    expect(lastCallMail.from).toBe(`"Priya Nair" <priya-${idx}@gmail.com>`);
+    expect(lastCallMail.text).toContain("Priya");
   });
 });
 

@@ -7,7 +7,7 @@ import { db } from "@/server/db";
 
 describe("CRIT-03: Reply Detection & Threading Guarantees", () => {
   describe("1. accountHasWorkingReplyDetection guard", () => {
-    it("rejects Gmail OAuth accounts with default scopes (gmail.send only)", () => {
+    it("rejects legacy Gmail OAuth accounts with Reconnect with App Password message", () => {
       const account = {
         provider: "gmail_api",
         oauth_scopes: [
@@ -20,10 +20,10 @@ describe("CRIT-03: Reply Detection & Threading Guarantees", () => {
 
       const result = accountHasWorkingReplyDetection(account);
       expect(result.capable).toBe(false);
-      expect(result.reason).toContain("For follow-ups and stop-on-reply, connect with App Password + IMAP");
+      expect(result.reason).toBe("Reconnect with App Password");
     });
 
-    it("rejects Gmail OAuth accounts even with gmail.readonly until Gmail API reply polling is implemented", () => {
+    it("rejects legacy Gmail OAuth accounts even with gmail.readonly or linked reply inbox until reconnected", () => {
       const account = {
         provider: "gmail_api",
         oauth_scopes: [
@@ -31,11 +31,12 @@ describe("CRIT-03: Reply Detection & Threading Guarantees", () => {
           "https://www.googleapis.com/auth/gmail.send",
           "https://www.googleapis.com/auth/gmail.readonly",
         ],
+        reply_inbox_account_id: "linked-inbox-uuid",
       };
 
       const result = accountHasWorkingReplyDetection(account);
       expect(result.capable).toBe(false);
-      expect(result.reason).toContain("For follow-ups and stop-on-reply, connect with App Password + IMAP");
+      expect(result.reason).toBe("Reconnect with App Password");
     });
 
     it("accepts accounts configured with App Password + IMAP host & password", () => {
@@ -49,10 +50,10 @@ describe("CRIT-03: Reply Detection & Threading Guarantees", () => {
       expect(result.capable).toBe(true);
     });
 
-    it("accepts accounts that delegate to a designated reply inbox", () => {
+    it("accepts SMTP accounts that delegate to a designated reply inbox", () => {
       const account = {
-        provider: "gmail_api",
-        oauth_scopes: ["https://www.googleapis.com/auth/gmail.send"],
+        provider: "smtp",
+        smtp_host: "smtp.custom.com",
         reply_inbox_account_id: "linked-inbox-uuid",
       };
 
@@ -84,13 +85,13 @@ describe("CRIT-03: Reply Detection & Threading Guarantees", () => {
 
       const senderAccount = await db.email_accounts.create({
         data: {
-          id: "acc-oauth-only",
+          id: "acc-smtp-no-imap",
           user_id: mockUser.id,
-          provider: "gmail_api",
-          from_email: "sender@gmail.com",
-          from_name: "OAuth Sender",
+          provider: "smtp",
+          from_email: "sender@custom.com",
+          from_name: "SMTP Sender",
+          smtp_host: "smtp.custom.com",
           status: "active",
-          oauth_scopes: ["https://www.googleapis.com/auth/gmail.send"],
           imap_host: null,
         },
       });
@@ -164,19 +165,19 @@ describe("CRIT-03: Reply Detection & Threading Guarantees", () => {
 
       const senderAcc = await db.email_accounts.create({
         data: {
-          id: "acc-launch-oauth-only",
+          id: "acc-launch-no-imap",
           user_id: testUserId,
-          provider: "gmail_api",
-          from_email: "launch_oauth@gmail.com",
+          provider: "smtp",
+          from_email: "launch_no_imap@custom.com",
+          smtp_host: "smtp.custom.com",
           status: "active",
-          oauth_scopes: ["https://www.googleapis.com/auth/gmail.send"],
           imap_host: null,
         },
       });
 
       await expect(
         createOutreachCampaign(testUserId, {
-          name: "Campaign with Followups on OAuth Only",
+          name: "Campaign with Followups on No-IMAP SMTP",
           mode: "custom",
           senderAccountIds: [senderAcc.id],
           recipientSource: "manual",

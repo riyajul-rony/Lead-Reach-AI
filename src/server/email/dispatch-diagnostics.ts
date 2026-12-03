@@ -27,6 +27,7 @@ export type DispatchSkipReason =
   | "workspace_paused"
   | "trial_expired"
   | "email_not_verified"
+  | "mailbox_needs_reconnect"
   | "inbox_inactive_or_unhealthy"
   | "account_rate_limited"
   | "recipient_not_due"
@@ -106,7 +107,11 @@ export function computeNextSendingWindowOpen(
 
 export interface EvaluatedAccountStatus {
   ready: boolean;
-  reason?: "inbox_inactive_or_unhealthy" | "account_rate_limited" | "no_inbox_capacity";
+  reason?:
+    | "mailbox_needs_reconnect"
+    | "inbox_inactive_or_unhealthy"
+    | "account_rate_limited"
+    | "no_inbox_capacity";
   retryAt?: Date | null;
 }
 
@@ -163,7 +168,19 @@ export async function evaluateSingleAccountReadiness(
 
   let res: EvaluatedAccountStatus;
 
-  if (!account || account.status !== "active" || account.health_status === "paused") {
+  if (!account) {
+    res = { ready: false, reason: "inbox_inactive_or_unhealthy" };
+    cache.set(cacheKey, res);
+    return res;
+  }
+
+  if (account.provider === "gmail_api") {
+    res = { ready: false, reason: "mailbox_needs_reconnect" };
+    cache.set(cacheKey, res);
+    return res;
+  }
+
+  if (account.status !== "active" || account.health_status === "paused") {
     res = { ready: false, reason: "inbox_inactive_or_unhealthy" };
     cache.set(cacheKey, res);
     return res;
@@ -307,7 +324,15 @@ export async function resolveRecipientAccountDiagnostic(opts: {
   const byId = new Map<string, any>(opts.candidateAccounts.map((a) => [a.id, a]));
   const assigned = opts.assignedAccountId ? byId.get(opts.assignedAccountId) : null;
 
-  if (assigned && assigned.status === "active") {
+  if (assigned && (assigned.status === "active" || assigned.provider === "gmail_api")) {
+    if (assigned.provider === "gmail_api" || !opts.allowFallback) {
+      return evaluateSingleAccountReadiness(
+        assigned,
+        opts.now,
+        opts.cache,
+        Boolean(opts.requireReplyDetection)
+      );
+    }
     return evaluateSingleAccountReadiness(
       assigned,
       opts.now,
@@ -346,6 +371,12 @@ export async function resolveRecipientAccountDiagnostic(opts: {
       bestNonReady = status;
     } else if (
       bestNonReady.reason === "inbox_inactive_or_unhealthy" &&
+      status.reason !== "inbox_inactive_or_unhealthy"
+    ) {
+      bestNonReady = status;
+    } else if (
+      bestNonReady.reason === "mailbox_needs_reconnect" &&
+      status.reason !== "mailbox_needs_reconnect" &&
       status.reason !== "inbox_inactive_or_unhealthy"
     ) {
       bestNonReady = status;
@@ -472,6 +503,42 @@ export async function computeCampaignWaitingSummary(opts: {
     };
   }
 
+  const candidateAccounts = await loadCampaignCandidateAccounts(campaign);
+  const hasOnlyLegacyOAuthAccounts =
+    candidateAccounts.length > 0 && candidateAccounts.every((a: any) => a.provider === "gmail_api");
+  const legacyAccountIds = new Set(
+    candidateAccounts.filter((a: any) => a.provider === "gmail_api").map((a: any) => a.id)
+  );
+
+  if (hasOnlyLegacyOAuthAccounts) {
+    return {
+      waitingSummary: "Mailbox needs reconnect",
+      reasonCode: "mailbox_needs_reconnect",
+    };
+  }
+
+  if (legacyAccountIds.size > 0 && db.campaign_recipients?.findFirst) {
+    try {
+      const assignedLegacyRecipient = await db.campaign_recipients.findFirst({
+        where: {
+          campaign_id: campaign.id,
+          assigned_account_id: { in: Array.from(legacyAccountIds) },
+          OR: [
+            { status: "queued" },
+            { status: "sent", replied_at: null, next_followup_at: { not: null } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (assignedLegacyRecipient) {
+        return {
+          waitingSummary: "Mailbox needs reconnect",
+          reasonCode: "mailbox_needs_reconnect",
+        };
+      }
+    } catch {}
+  }
+
   const windowStart = (campaign.send_window as any)?.startHour ?? 9;
   const windowEnd = (campaign.send_window as any)?.endHour ?? 18;
   const daysOfWeek =
@@ -496,7 +563,6 @@ export async function computeCampaignWaitingSummary(opts: {
       };
     }
 
-    const candidateAccounts = await loadCampaignCandidateAccounts(campaign);
     const cache: AccountEvaluationCache = new Map();
     const readiness = await resolveRecipientAccountDiagnostic({
       assignedAccountId: null,
@@ -507,6 +573,12 @@ export async function computeCampaignWaitingSummary(opts: {
     });
 
     if (!readiness.ready) {
+      if (readiness.reason === "mailbox_needs_reconnect") {
+        return {
+          waitingSummary: "Mailbox needs reconnect",
+          reasonCode: "mailbox_needs_reconnect",
+        };
+      }
       if (readiness.reason === "account_rate_limited") {
         const untilLabel = readiness.retryAt ? formatRetryTimestamp(readiness.retryAt, campaignTz) : "tomorrow";
         return {

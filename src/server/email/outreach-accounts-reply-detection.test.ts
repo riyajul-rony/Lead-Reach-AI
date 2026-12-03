@@ -184,9 +184,8 @@ describe("Email Accounts Reply Detection Readiness (API + Launch Guard)", () => 
 
     const oauthView = listJson.data.find((a: any) => a.id === oauthOnly.id);
     expect(oauthView.has_reply_detection).toBe(false);
-    expect(oauthView.reply_detection_reason).toContain(
-      "For follow-ups and stop-on-reply, connect with App Password + IMAP"
-    );
+    expect(oauthView.needs_app_password_reconnect).toBe(true);
+    expect(oauthView.reply_detection_reason).toBe("Reconnect with App Password");
 
     const brokenView = listJson.data.find((a: any) => a.id === imapErrorAccount.id);
     expect(brokenView.has_reply_detection).toBe(false);

@@ -101,6 +101,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || "Validation failed" }, { status: 400 });
   }
 
+  if (body?.provider === "gmail_api") {
+    return NextResponse.json(
+      { error: "Google OAuth mailbox connections are disabled. Connect using an App Password over SMTP and IMAP." },
+      { status: 400 }
+    );
+  }
+
   const input = parsed.data;
   const normalizedEmail = input.from_email.toLowerCase().trim();
 
@@ -145,33 +152,43 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: err.message }, { status: 429 });
   }
 
-  // Live validation of SMTP connection before saving (sending must work)
+  // Live validation of BOTH SMTP and IMAP connections before saving
   if (input.validate_before_save) {
-    const smtpCheck = await testSmtpConnection({
-      host: input.smtp_host,
-      port: input.smtp_port,
-      security: input.smtp_security,
-      username: smtpUsername,
-      password: input.smtp_password,
-    });
-    if (!smtpCheck.ok) {
-      return NextResponse.json({ error: `SMTP Check Failed: ${smtpCheck.error}` }, { status: 400 });
-    }
-
-    // Attempt IMAP check for warning logging, but do not block send-only accounts
-    try {
-      const imapCheck = await testImapConnection({
+    const [smtpCheck, imapCheck] = await Promise.all([
+      testSmtpConnection({
+        host: input.smtp_host,
+        port: input.smtp_port,
+        security: input.smtp_security,
+        username: smtpUsername,
+        password: input.smtp_password,
+      }),
+      testImapConnection({
         host: imapHost,
         port: imapPort,
         security: imapSecurity,
         username: imapUsername,
         password: imapPassword,
-      });
-      if (!imapCheck.ok) {
-        logger.warn({ host: imapHost, err: imapCheck.error }, "IMAP check failed on save; creating account in send-only mode");
-      }
-    } catch (e) {
-      logger.warn({ err: e }, "IMAP check exception on save; proceeding with send-only account");
+      }),
+    ]);
+
+    if (!smtpCheck.ok) {
+      return NextResponse.json(
+        {
+          error: `SMTP Check Failed: ${smtpCheck.error}`,
+          data: { smtp: smtpCheck, imap: imapCheck },
+        },
+        { status: 400 }
+      );
+    }
+
+    if (!imapCheck.ok) {
+      return NextResponse.json(
+        {
+          error: `IMAP Check Failed: ${imapCheck.error}`,
+          data: { smtp: smtpCheck, imap: imapCheck },
+        },
+        { status: 400 }
+      );
     }
   }
 

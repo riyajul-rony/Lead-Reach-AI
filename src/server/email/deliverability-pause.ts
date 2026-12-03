@@ -282,6 +282,9 @@ export async function resumePausedEmailAccount(userId: string, accountId: string
   if (!existing) {
     throw new Error("Email account not found");
   }
+  if (existing.provider === "gmail_api") {
+    throw new Error("Reconnect with App Password before resuming this mailbox.");
+  }
 
   const nextHealthStatus =
     existing.health_status === "paused" ? "holding" : existing.health_status || "healthy";

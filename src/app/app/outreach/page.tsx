@@ -89,6 +89,7 @@ export default async function OutreachOverviewPage() {
     unsubscribedCount: c.unsubscribedCount || 0,
     failedCount: c.failedCount || 0,
     openedCount: c.openedCount || 0,
+    waitingSummary: c.waitingSummary || null,
     created_at: c.created_at ? new Date(c.created_at).toISOString() : undefined,
     launched_at: c.launched_at ? new Date(c.launched_at).toISOString() : undefined,
   }));

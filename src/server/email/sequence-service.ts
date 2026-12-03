@@ -391,6 +391,15 @@ export async function sendSingleRecipientFollowup(
     where: { id: recipient.assigned_account_id },
   });
 
+  if (account && account.provider === "gmail_api") {
+    return {
+      skipped: true,
+      throttled: true,
+      needsReconnect: true,
+      reason: "Mailbox needs reconnect",
+    };
+  }
+
   if (!account || account.status !== "active") {
     if (account?.status === "paused_deliverability") {
       return {
@@ -715,6 +724,7 @@ export async function sendSingleRecipientFollowup(
 
 function classifyFollowupResultSkipReason(res: any): DispatchSkipReason {
   const reasonText = String(res?.reason || res?.error || "").toLowerCase();
+  if (res?.needsReconnect || reasonText.includes("reconnect")) return "mailbox_needs_reconnect";
   if (res?.rateLimited || reasonText.includes("rate limit")) return "account_rate_limited";
   if (reasonText.includes("due at")) return "recipient_not_due";
   if (
@@ -817,15 +827,26 @@ export async function dispatchDueFollowups(
       const maxStepNo = steps[steps.length - 1].step_no;
 
       // Stale catch-up protection: Mark overdue follow-ups older than stale threshold as needs_review
+      // (Pause legacy gmail_api mailboxes cleanly without marking their scheduled follow-ups as needs_review)
       const staleHours = Number(process.env.STALE_THRESHOLD_HOURS) || 24;
       const staleCutoff = new Date(now.getTime() - staleHours * 60 * 60 * 1000);
       try {
+        const campaignCandidateAccounts = await loadCampaignCandidateAccounts(campaign);
+        const legacyOAuthAccountIds = campaignCandidateAccounts
+          .filter((a: any) => a.provider === "gmail_api")
+          .map((a: any) => a.id);
+
+        const staleWhere: any = {
+          campaign_id: campaign.id,
+          status: "sent",
+          next_followup_at: { not: null, lt: staleCutoff },
+        };
+        if (legacyOAuthAccountIds.length > 0) {
+          staleWhere.assigned_account_id = { notIn: legacyOAuthAccountIds };
+        }
+
         const staleRecipients = await db.campaign_recipients.updateMany({
-          where: {
-            campaign_id: campaign.id,
-            status: "sent",
-            next_followup_at: { not: null, lt: staleCutoff },
-          },
+          where: staleWhere,
           data: {
             status: "needs_review",
             error: `Follow-up due date is older than stale threshold (${staleHours}h). Requires review.`,
@@ -942,6 +963,13 @@ export async function dispatchDueFollowups(
         }
 
         const acc = rec.assigned_account_id ? accountMap.get(rec.assigned_account_id) : null;
+        if (acc?.provider === "gmail_api") {
+          totalThrottled++;
+          incrementSkipReason(skipReasons, "mailbox_needs_reconnect");
+          blockedCampaignIds.add(campaign.id);
+          continue;
+        }
+
         const recipientTimezone =
           normalizeIanaTimezone((rec.vars as any)?.timezone) ||
           normalizeIanaTimezone(rec.lead_id ? leadTimezoneMap.get(rec.lead_id) : null);
@@ -1039,7 +1067,10 @@ export async function dispatchDueFollowups(
     }
   }
 
-  if (totalWaitingSeen > 0 && totalDispatched === 0 && totalScheduled === 0) {
+  const nonQuietSkipReasons = Object.keys(skipReasons).filter(
+    (k) => k !== "mailbox_needs_reconnect"
+  );
+  if (totalWaitingSeen > 0 && totalDispatched === 0 && totalScheduled === 0 && nonQuietSkipReasons.length > 0) {
     logger.info(
       {
         phase: "followup",

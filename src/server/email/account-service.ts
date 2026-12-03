@@ -119,6 +119,10 @@ export function isImapErrorMessage(error?: string | null): boolean {
   return Boolean(error && IMAP_ERROR_PATTERN.test(error));
 }
 
+export function isLegacyOAuthMailbox(account: { provider?: string | null }): boolean {
+  return account?.provider === "gmail_api";
+}
+
 /**
  * Validates whether an email account has operational reply detection.
  * Required for follow-up sequence execution and stop-on-reply guarantee.
@@ -134,6 +138,13 @@ export function accountHasWorkingReplyDetection(account: {
   status?: string | null;
   last_error?: string | null;
 }): { capable: boolean; reason?: string } {
+  if (isLegacyOAuthMailbox(account)) {
+    return {
+      capable: false,
+      reason: "Reconnect with App Password",
+    };
+  }
+
   // If account credentials or connection have actively failed (e.g., status is needs_attention or inactive)
   if (account.status && account.status !== "active") {
     return {
@@ -161,8 +172,6 @@ export function accountHasWorkingReplyDetection(account: {
     return { capable: true };
   }
 
-  // Note: reply-poller currently polls IMAP only (no Gmail API polling path yet),
-  // so gmail.readonly OAuth accounts without IMAP or a linked reply inbox must return false.
   return {
     capable: false,
     reason: "For follow-ups and stop-on-reply, connect with App Password + IMAP",
@@ -506,6 +515,7 @@ export async function createEmailAccount(userId: string, input: CreateEmailAccou
   const created = await db.email_accounts.create({
     data: {
       user_id: userId,
+      provider: "smtp",
       label: input.label.trim(),
       from_name: (input.senderName ?? input.from_name)?.trim() || null,
       from_email: input.from_email.toLowerCase().trim(),
@@ -567,7 +577,7 @@ export async function createEmailAccount(userId: string, input: CreateEmailAccou
 export async function updateEmailAccount(
   userId: string,
   accountId: string,
-  updates: Partial<CreateEmailAccountInput> & { status?: string; provider?: "smtp" | "gmail_api" }
+  updates: Partial<CreateEmailAccountInput> & { status?: string; provider?: "smtp" }
 ) {
   const existing = await db.email_accounts.findFirst({
     where: { id: accountId, user_id: userId },
@@ -575,6 +585,12 @@ export async function updateEmailAccount(
 
   if (!existing) {
     throw new Error("Email account not found");
+  }
+
+  if ((updates as any).provider === "gmail_api") {
+    throw new Error(
+      "Google OAuth mailbox connections are no longer supported. Connect with an App Password over SMTP and IMAP."
+    );
   }
 
   const dataPayload: any = {};
@@ -609,10 +625,22 @@ export async function updateEmailAccount(
   if (updates.imap_port !== undefined) dataPayload.imap_port = updates.imap_port ? Number(updates.imap_port) : null;
   if (updates.imap_security !== undefined) dataPayload.imap_security = updates.imap_security || "ssl";
   if (updates.imap_username !== undefined) dataPayload.imap_username = updates.imap_username ? updates.imap_username.trim() : null;
-  if (updates.provider === "smtp" || updates.provider === "gmail_api") {
-    dataPayload.provider = updates.provider;
-  } else if (updates.smtp_host && updates.smtp_password) {
+  const isReconnectingLegacyOAuth =
+    existing.provider === "gmail_api" &&
+    Boolean(updates.smtp_host || existing.smtp_host) &&
+    Boolean(updates.smtp_password);
+  if (updates.provider === "smtp" || (updates.smtp_host && updates.smtp_password) || isReconnectingLegacyOAuth) {
     dataPayload.provider = "smtp";
+    if (existing.provider === "gmail_api") {
+      dataPayload.oauth_access_token_enc = null;
+      dataPayload.oauth_refresh_token_enc = null;
+      dataPayload.oauth_expires_at = null;
+      dataPayload.oauth_scopes = [];
+      dataPayload.last_error = null;
+      if (updates.status === undefined) {
+        dataPayload.status = "active";
+      }
+    }
   }
   if (updates.hourly_limit !== undefined) {
     dataPayload.hourly_limit = Math.min(Math.max(Number(updates.hourly_limit), 1), 25);
@@ -642,6 +670,13 @@ export async function updateEmailAccount(
   if (updates.warmup_daily_increment !== undefined) dataPayload.warmup_daily_increment = Number(updates.warmup_daily_increment);
   if (updates.warmup_max_limit !== undefined) dataPayload.warmup_max_limit = Number(updates.warmup_max_limit);
   if (updates.status !== undefined) {
+    if (
+      updates.status === "active" &&
+      existing.provider === "gmail_api" &&
+      dataPayload.provider !== "smtp"
+    ) {
+      throw new Error("Reconnect with App Password before activating this mailbox.");
+    }
     dataPayload.status = updates.status;
     if (
       updates.status === "active" &&
@@ -694,6 +729,14 @@ export async function updateEmailAccount(
   }
   if (updates.imap_password) {
     dataPayload.imap_password_enc = encrypt(updates.imap_password);
+  } else if (isReconnectingLegacyOAuth && updates.smtp_password && !existing.imap_password_enc) {
+    dataPayload.imap_password_enc = encrypt(updates.smtp_password);
+  }
+  if (isReconnectingLegacyOAuth && !dataPayload.imap_host && !existing.imap_host && (updates.smtp_host || existing.smtp_host)) {
+    const derived = deriveImapFromSmtp(updates.smtp_host || existing.smtp_host);
+    dataPayload.imap_host = derived.host;
+    dataPayload.imap_port = derived.port;
+    dataPayload.imap_security = derived.security;
   }
 
   const updated = await db.email_accounts.update({
@@ -815,12 +858,14 @@ export function sanitizeAccount(acc: any) {
     ...rest
   } = acc;
   const replyCheck = accountHasWorkingReplyDetection(acc);
+  const needsReconnect = isLegacyOAuthMailbox(acc);
   return {
     ...rest,
     senderName: rest.from_name ?? null,
     has_smtp_password: Boolean(smtp_password_enc),
     has_imap_password: Boolean(imap_password_enc),
     has_oauth_token: Boolean(oauth_access_token_enc || oauth_refresh_token_enc),
+    needs_app_password_reconnect: needsReconnect,
     has_reply_detection: replyCheck.capable,
     reply_detection_reason: replyCheck.reason,
   };
