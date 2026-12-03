@@ -527,6 +527,8 @@ export const localDevStore = {
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
         status: item.status || "draft",
+        dispatched_count: item.dispatched_count ?? 0,
+        initial_sent_count: item.initial_sent_count ?? 0,
         ...item,
       });
     }
@@ -616,6 +618,7 @@ export const localDevStore = {
         created_at: new Date().toISOString(),
         delay_days: 3,
         mode: "custom",
+        sent_count: item.sent_count ?? 0,
         ...item,
       });
     }

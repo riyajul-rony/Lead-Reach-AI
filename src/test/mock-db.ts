@@ -589,7 +589,16 @@ class LocalDevMockDb {
     },
     update: async ({ where, data }: any) => {
       const existing = localDevStore.findOutreachCampaign((c) => c.id === where.id);
-      return localDevStore.saveOutreachCampaign({ ...existing, ...data });
+      if (!existing) return null;
+      const resolved: Record<string, any> = {};
+      for (const [k, v] of Object.entries(data || {})) {
+        if (v && typeof v === "object" && "increment" in (v as any)) {
+          resolved[k] = (Number(existing[k]) || 0) + Number((v as any).increment || 0);
+        } else {
+          resolved[k] = v;
+        }
+      }
+      return localDevStore.saveOutreachCampaign({ ...existing, ...resolved });
     },
     delete: async ({ where }: any) => {
       localDevStore.deleteOutreachCampaign(where.id);
@@ -986,6 +995,42 @@ class LocalDevMockDb {
         data.forEach((d) => localDevStore.saveCampaignStep(d));
       }
       return { count: Array.isArray(data) ? data.length : 0 };
+    },
+    update: async ({ where, data }: any) => {
+      const cid = where?.campaign_id_step_no?.campaign_id ?? where?.campaign_id;
+      const stepNo = where?.campaign_id_step_no?.step_no ?? where?.step_no;
+      const existing = localDevStore.findCampaignStep((s: any) =>
+        where?.id ? s.id === where.id : s.campaign_id === cid && s.step_no === stepNo
+      );
+      if (!existing) return null;
+      const resolved: Record<string, any> = {};
+      for (const [k, v] of Object.entries(data || {})) {
+        if (v && typeof v === "object" && "increment" in (v as any)) {
+          resolved[k] = (Number(existing[k]) || 0) + Number((v as any).increment || 0);
+        } else {
+          resolved[k] = v;
+        }
+      }
+      return localDevStore.saveCampaignStep({ ...existing, ...resolved });
+    },
+    updateMany: async ({ where, data }: any) => {
+      const matches = localDevStore.getCampaignSteps((s: any) => {
+        if (where?.campaign_id && s.campaign_id !== where.campaign_id) return false;
+        if (where?.step_no !== undefined && s.step_no !== where.step_no) return false;
+        return true;
+      });
+      for (const existing of matches) {
+        const resolved: Record<string, any> = {};
+        for (const [k, v] of Object.entries(data || {})) {
+          if (v && typeof v === "object" && "increment" in (v as any)) {
+            resolved[k] = (Number(existing[k]) || 0) + Number((v as any).increment || 0);
+          } else {
+            resolved[k] = v;
+          }
+        }
+        localDevStore.saveCampaignStep({ ...existing, ...resolved });
+      }
+      return { count: matches.length };
     },
     delete: async ({ where }: any) => {
       localDevStore.deleteCampaignSteps((s: any) => s.id === where?.id);

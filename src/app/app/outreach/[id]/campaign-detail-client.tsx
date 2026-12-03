@@ -31,6 +31,8 @@ export interface CampaignDetail {
     total: number;
     queued: number;
     sent: number;
+    dispatched?: number;
+    initialSent?: number;
     replied: number;
     bounced: number;
     unsubscribed: number;
@@ -40,6 +42,7 @@ export interface CampaignDetail {
     clicked?: number;
     replyRate: string;
     bounceRate: string;
+    unsubscribeRate?: string;
     openRate?: string;
     clickRate?: string;
   };
@@ -158,8 +161,10 @@ export function CampaignDetailClient({
     return true;
   });
 
+  const dispatchedCount = stats.dispatched ?? stats.sent;
+  const initialSentCount = stats.initialSent ?? stats.sent;
   const progressPct =
-    stats.total > 0 ? Math.min(100, Math.round((stats.sent / stats.total) * 100)) : 0;
+    stats.total > 0 ? Math.min(100, Math.round((initialSentCount / stats.total) * 100)) : 0;
 
   return (
     <div className="space-y-6">
@@ -298,7 +303,7 @@ export function CampaignDetailClient({
 
         <div className="rounded-xl border border-border bg-surface p-4">
           <span className="text-[10px] uppercase text-muted font-bold block">Dispatched</span>
-          <div className="text-2xl font-bold text-fg mt-1">{stats.sent}</div>
+          <div className="text-2xl font-bold text-fg mt-1">{dispatchedCount}</div>
           <span className="text-[10px] text-primary font-medium">{progressPct}% Complete</span>
         </div>
 
@@ -329,7 +334,9 @@ export function CampaignDetailClient({
         <div className="rounded-xl border border-border bg-surface p-4">
           <span className="text-[10px] uppercase text-muted font-bold block">Unsubscribed</span>
           <div className="text-2xl font-bold text-muted mt-1">{stats.unsubscribed}</div>
-          <span className="text-[10px] text-muted">Auto-Suppressed</span>
+          <span className="text-[10px] text-muted">
+            {stats.unsubscribeRate ? `${stats.unsubscribeRate}% Rate` : "Auto-Suppressed"}
+          </span>
         </div>
       </div>
 
@@ -411,7 +418,7 @@ export function CampaignDetailClient({
           <div className="p-3.5 rounded-lg border border-border bg-bgSubtle space-y-1">
             <span className="text-[10px] font-bold uppercase text-muted">Step 0 &bull; Initial Outreach</span>
             <div className="text-lg font-bold text-fg">
-              {stats.sent} <span className="text-xs font-normal text-muted">/ {stats.total}</span>
+              {initialSentCount} <span className="text-xs font-normal text-muted">/ {stats.total} delivered</span>
             </div>
             <p className="text-[11px] text-muted truncate">
               {campaign.subject_template || "AI Personalized subject"}
@@ -420,14 +427,14 @@ export function CampaignDetailClient({
 
           {/* Follow-up Steps */}
           {steps.map((st: any, idx: number) => {
-            const stepRecipients = recipients.filter((r) => r.current_step > st.step_no).length;
+            const stepDelivered = Number(st.sent_count ?? 0);
             return (
               <div key={st.id || idx} className="p-3.5 rounded-lg border border-border bg-bgSubtle space-y-1">
                 <span className="text-[10px] font-bold uppercase text-muted">
                   Step {st.step_no} &bull; +{st.delay_days} Days
                 </span>
                 <div className="text-lg font-bold text-fg">
-                  {stepRecipients} <span className="text-xs font-normal text-muted">delivered</span>
+                  {stepDelivered} <span className="text-xs font-normal text-muted">delivered</span>
                 </div>
                 <p className="text-[11px] text-muted truncate">
                   {st.subject_template || "Threaded reply"}

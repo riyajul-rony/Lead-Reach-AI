@@ -667,6 +667,20 @@ export async function sendSingleRecipientFollowup(
       },
     });
 
+    // Monotonic campaign & step send counters (independent of recipient status transitions)
+    try {
+      await db.outreach_campaigns.update({
+        where: { id: campaign.id },
+        data: { dispatched_count: { increment: 1 } },
+      });
+      if (db.campaign_steps?.updateMany) {
+        await db.campaign_steps.updateMany({
+          where: { campaign_id: campaign.id, step_no: step.step_no },
+          data: { sent_count: { increment: 1 } },
+        });
+      }
+    } catch {}
+
     commitAccountDailyCapacity(reservedSlot);
     await ensureAccountRampStarted(account, now);
 
