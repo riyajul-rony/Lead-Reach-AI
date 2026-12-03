@@ -4,6 +4,7 @@ import {
   deleteEmailAccount,
   deriveImapFromSmtp,
   getDecryptedAccountCredentials,
+  recordEmailAccountImapCheck,
   sanitizeAccount,
   updateEmailAccount,
   testSmtpConnection,
@@ -59,6 +60,7 @@ export async function PATCH(
   }
 
   try {
+    let validatedImapCheck: { ok: boolean; error?: string; checkedAt: Date } | undefined;
     if (body?.validate_before_save) {
       const existing = await getDecryptedAccountCredentials(id);
       if (!existing || existing.user_id !== session.user.id) {
@@ -77,6 +79,7 @@ export async function PATCH(
       const imapUsername = (body.imap_username ?? existing.imap_username ?? smtpUsername).trim();
       const imapPassword = body.imap_password ?? body.smtp_password ?? existing.imap_password ?? smtpPassword;
 
+      const checkedAt = new Date();
       const [smtpCheck, imapCheck] = await Promise.all([
         testSmtpConnection({
           host: smtpHost,
@@ -95,6 +98,13 @@ export async function PATCH(
       ]);
 
       if (!smtpCheck.ok) {
+        if (!imapCheck.ok) {
+          await recordEmailAccountImapCheck(session.user.id, id, {
+            ok: false,
+            error: imapCheck.error,
+            checkedAt,
+          }).catch(() => null);
+        }
         return NextResponse.json(
           {
             error: `SMTP Check Failed: ${smtpCheck.error}`,
@@ -104,6 +114,11 @@ export async function PATCH(
         );
       }
       if (!imapCheck.ok) {
+        await recordEmailAccountImapCheck(session.user.id, id, {
+          ok: false,
+          error: imapCheck.error,
+          checkedAt,
+        }).catch(() => null);
         return NextResponse.json(
           {
             error: `IMAP Check Failed: ${imapCheck.error}`,
@@ -112,9 +127,14 @@ export async function PATCH(
           { status: 400 }
         );
       }
+
+      validatedImapCheck = { ok: true, checkedAt };
     }
 
-    const updated = await updateEmailAccount(session.user.id, id, body);
+    const updated = await updateEmailAccount(session.user.id, id, {
+      ...body,
+      ...(validatedImapCheck ? { imap_check_result: validatedImapCheck } : {}),
+    });
     return NextResponse.json({ data: updated });
   } catch (err: any) {
     const rawMsg = String(err?.message || "");
@@ -196,11 +216,18 @@ export async function POST(
     password: acc.imap_password || acc.smtp_password,
   });
 
+  const updatedAccount = await recordEmailAccountImapCheck(session.user.id, id, {
+    ok: imapResult.ok,
+    error: imapResult.error,
+    checkedAt: new Date(),
+  }).catch(() => null);
+
   return NextResponse.json({
     data: {
       smtp: smtpResult,
       imap: imapResult,
       allOk: smtpResult.ok && imapResult.ok,
+      account: updatedAccount,
     },
   });
 }

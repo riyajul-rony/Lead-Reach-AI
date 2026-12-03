@@ -153,6 +153,7 @@ export async function POST(req: NextRequest) {
   }
 
   // Live validation of BOTH SMTP and IMAP connections before saving
+  let validatedImapCheck: { ok: boolean; error?: string; checkedAt: Date } | undefined;
   if (input.validate_before_save) {
     const [smtpCheck, imapCheck] = await Promise.all([
       testSmtpConnection({
@@ -190,6 +191,8 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
+
+    validatedImapCheck = { ok: true, checkedAt: new Date() };
   }
 
   try {
@@ -210,6 +213,7 @@ export async function POST(req: NextRequest) {
       imap_security: imapSecurity,
       imap_username: imapUsername,
       imap_password: imapPassword,
+      imap_check_result: validatedImapCheck,
       hourly_limit: input.hourly_limit,
       daily_limit: input.daily_limit,
       gap_seconds: input.gap_seconds,

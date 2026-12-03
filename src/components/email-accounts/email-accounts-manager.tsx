@@ -51,7 +51,19 @@ export interface EmailAccount {
   from_email: string;
   reply_to?: string | null;
   reply_inbox_account_id?: string | null;
-  reply_inbox?: { id: string; label: string; from_email: string } | null;
+  reply_inbox?: {
+    id: string;
+    label: string;
+    from_email: string;
+    imap_check_status?: string | null;
+    imap_checked_at?: string | null;
+    imap_check_error?: string | null;
+    last_polled_at?: string | null;
+  } | null;
+  last_polled_at?: string | null;
+  imap_check_status?: string | null;
+  imap_checked_at?: string | null;
+  imap_check_error?: string | null;
   signature?: string | null;
   smtp_host?: string | null;
   smtp_port?: number | null;
@@ -326,6 +338,7 @@ export function EmailAccountsManager({
           ? "Connection Active & Verified"
           : formatFriendlyError(rawErr, account?.smtp_host || account?.from_email || "");
         setTestResults((prev) => ({ ...prev, [accountId]: { ok, message: msg } }));
+        await fetchAccounts();
       }
     } catch (err: any) {
       setTestResults((prev) => ({
@@ -1061,7 +1074,7 @@ export function EmailAccountsManager({
             const maxGap = account.max_gap_seconds || 420;
             const hasDirectImap = Boolean(account.imap_host && account.has_imap_password);
             const hasReplyInbox = Boolean(account.reply_inbox_account_id || account.reply_inbox);
-            const hasWorkingReply = account.has_reply_detection ?? (hasDirectImap || hasReplyInbox);
+            const replyCap = getReplyCapabilityInfo(account);
 
             return (
               <div
@@ -1107,23 +1120,22 @@ export function EmailAccountsManager({
                                 ? "Paused (Deliverability)"
                                 : account.status}
                         </Badge>
-                        {(() => {
-                          const replyCap = getReplyCapabilityInfo({
-                            ...account,
-                            has_reply_detection: hasWorkingReply,
-                          });
-                          return (
+                        <span className="inline-flex items-center gap-1">
+                          <Badge variant={replyCap.variant} size="sm">
                             <span className="inline-flex items-center gap-1">
-                              <Badge variant={replyCap.capable ? "success" : "warning"} size="sm">
-                                {replyCap.badgeLabel}
-                              </Badge>
-                              <InfoTooltip
-                                title={replyCap.tooltipTitle}
-                                content={replyCap.tooltipContent}
-                              />
+                              {replyCap.capable ? (
+                                <CheckCircle2 size={11} />
+                              ) : (
+                                <AlertTriangle size={11} />
+                              )}
+                              {replyCap.badgeLabel}
                             </span>
-                          );
-                        })()}
+                          </Badge>
+                          <InfoTooltip
+                            title={replyCap.tooltipTitle}
+                            content={replyCap.tooltipContent}
+                          />
+                        </span>
                         {!hasDirectImap && hasReplyInbox && (
                           <Badge variant="neutral" size="sm">
                             Reply via: {account.reply_inbox?.from_email || "Linked Inbox"}
@@ -1378,13 +1390,23 @@ export function EmailAccountsManager({
                 )}
 
                 {/* Reply Detection Notice */}
-                {!isOAuth && !hasWorkingReply && (
-                  <div className="mt-2.5 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
-                    <AlertTriangle size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
-                    <span>
-                      {account.reply_detection_reason ||
-                        "For follow-ups and stop-on-reply, connect with App Password + IMAP"}
-                    </span>
+                {!isOAuth && !replyCap.capable && (
+                  <div
+                    className={`mt-2.5 p-2.5 rounded-lg border text-xs flex items-center gap-2 ${
+                      replyCap.state === "error"
+                        ? "bg-rose-500/10 border-rose-500/20 text-rose-700 dark:text-rose-300"
+                        : "bg-amber-500/10 border-amber-500/20 text-amber-800 dark:text-amber-300"
+                    }`}
+                  >
+                    <AlertTriangle
+                      size={14}
+                      className={`shrink-0 ${
+                        replyCap.state === "error"
+                          ? "text-rose-500"
+                          : "text-amber-600 dark:text-amber-400"
+                      }`}
+                    />
+                    <span>{replyCap.tooltipContent}</span>
                   </div>
                 )}
               </div>

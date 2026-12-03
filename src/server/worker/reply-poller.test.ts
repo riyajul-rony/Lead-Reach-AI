@@ -297,6 +297,9 @@ describe("Phase 6: Compliance, Unsubscribe & Reply Detection", () => {
       const healthyAfter = await db.email_accounts.findUnique({ where: { id: healthyAcc.id } });
       expect(healthyAfter?.last_polled_at).toBeTruthy();
       expect(healthyAfter?.last_error).toBeNull();
+      expect(healthyAfter?.imap_check_status).toBe("ok");
+      expect(healthyAfter?.imap_checked_at).toBeTruthy();
+      expect(healthyAfter?.imap_check_error).toBeNull();
       expect(logoutSpies[healthyAcc.id]).toHaveBeenCalled();
 
       // Error-emitting account did not crash, recorded ETIMEOUT + timestamp, kept active for SMTP, closed socket
@@ -305,12 +308,17 @@ describe("Phase 6: Compliance, Unsubscribe & Reply Detection", () => {
       expect(errorAfter?.last_error).toContain("IMAP poll error (ETIMEDOUT)");
       expect(errorAfter?.last_error).toContain("2026-12-01T16:45:00.000Z");
       expect(errorAfter?.last_error).not.toContain("secret-password-never-log");
+      expect(errorAfter?.imap_check_status).toBe("error");
+      expect(errorAfter?.imap_checked_at).toBeTruthy();
+      expect(errorAfter?.imap_check_error).toContain("IMAP poll error (ETIMEDOUT)");
       expect(closeSpies[errorAcc.id]).toHaveBeenCalled();
 
       // Hanging account timed out quickly, forced close() without blocking on hanging logout()
       const hangAfter = await db.email_accounts.findUnique({ where: { id: hangAcc.id } });
       expect(hangAfter?.last_error).toContain("IMAP poll error");
       expect(hangAfter?.last_error).toContain("timeout");
+      expect(hangAfter?.imap_check_status).toBe("error");
+      expect(hangAfter?.imap_check_error).toContain("timeout");
       expect(closeSpies[hangAcc.id]).toHaveBeenCalled();
       expect(logoutSpies[hangAcc.id]).not.toHaveBeenCalled();
 
@@ -326,9 +334,15 @@ describe("Phase 6: Compliance, Unsubscribe & Reply Detection", () => {
         has_imap_password: true,
         has_reply_detection: replyCheck.capable,
         reply_detection_reason: replyCheck.reason,
+        imap_check_status: errorAfter!.imap_check_status,
+        imap_checked_at: errorAfter!.imap_checked_at,
+        imap_check_error: errorAfter!.imap_check_error,
+        last_error: errorAfter!.last_error,
       });
       expect(uiCap.capable).toBe(false);
-      expect(uiCap.badgeLabel).toBe("Reply detection problem (IMAP error)");
+      expect(uiCap.state).toBe("error");
+      expect(uiCap.badgeLabel).toContain("Error:");
+      expect(uiCap.badgeLabel).toContain("ETIMEDOUT");
       expect(uiCap.tooltipContent).toContain("ETIMEDOUT");
     });
   });

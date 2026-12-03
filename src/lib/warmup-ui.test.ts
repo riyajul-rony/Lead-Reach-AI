@@ -65,15 +65,52 @@ describe("warmup-ui helpers", () => {
     expect(targets.map((a) => a.id)).toEqual(["2"]);
   });
 
-  it("returns clear reply detection capability badge and IMAP tooltip explanation", () => {
-    const working = getReplyCapabilityInfo({
+  it("derives reply detection badge strictly from real IMAP check data and never shows green without a successful check", () => {
+    const workingWithPoll = getReplyCapabilityInfo({
       id: "1",
       status: "active",
+      imap_host: "imap.gmail.com",
+      has_imap_password: true,
       has_reply_detection: true,
+      imap_check_status: "ok",
+      imap_checked_at: "2026-12-03T10:00:00.000Z",
+      last_polled_at: "2026-12-03T10:05:00.000Z",
     });
-    expect(working.capable).toBe(true);
-    expect(working.badgeLabel).toBe("SMTP + IMAP reply detection working");
-    expect(working.tooltipContent).toContain("IMAP");
+    expect(workingWithPoll.capable).toBe(true);
+    expect(workingWithPoll.state).toBe("working");
+    expect(workingWithPoll.variant).toBe("success");
+    expect(workingWithPoll.badgeLabel).toContain("Working");
+    expect(workingWithPoll.badgeLabel).toContain("Last polled");
+    expect(workingWithPoll.tooltipContent).toContain("last polled");
+
+    const workingCheckedOnly = getReplyCapabilityInfo({
+      id: "1b",
+      status: "active",
+      imap_host: "imap.gmail.com",
+      has_imap_password: true,
+      has_reply_detection: true,
+      imap_check_status: "ok",
+      imap_checked_at: "2026-12-03T10:00:00.000Z",
+      last_polled_at: null,
+    });
+    expect(workingCheckedOnly.capable).toBe(true);
+    expect(workingCheckedOnly.state).toBe("working");
+    expect(workingCheckedOnly.variant).toBe("success");
+    expect(workingCheckedOnly.badgeLabel).toContain("Checked");
+
+    const neverChecked = getReplyCapabilityInfo({
+      id: "1c",
+      status: "active",
+      imap_host: "imap.gmail.com",
+      has_imap_password: true,
+      has_reply_detection: true,
+      imap_check_status: null,
+      last_polled_at: null,
+    });
+    expect(neverChecked.capable).toBe(false);
+    expect(neverChecked.state).toBe("unchecked");
+    expect(neverChecked.variant).not.toBe("success");
+    expect(neverChecked.badgeLabel).toBe("IMAP not checked yet");
 
     const missingImap = getReplyCapabilityInfo({
       id: "2",
@@ -81,8 +118,22 @@ describe("warmup-ui helpers", () => {
       has_reply_detection: false,
     });
     expect(missingImap.capable).toBe(false);
+    expect(missingImap.state).toBe("unchecked");
+    expect(missingImap.variant).not.toBe("success");
     expect(missingImap.badgeLabel).toBe("Reply detection unavailable (IMAP not configured)");
     expect(missingImap.tooltipContent).toContain("Warm-up replies and stop-on-reply need IMAP");
+
+    const oldOAuth = getReplyCapabilityInfo({
+      id: "2b",
+      provider: "gmail_api",
+      status: "needs_attention",
+      has_reply_detection: false,
+      reply_detection_reason: "Reconnect with App Password",
+    });
+    expect(oldOAuth.capable).toBe(false);
+    expect(oldOAuth.state).toBe("reconnect");
+    expect(oldOAuth.variant).toBe("warning");
+    expect(oldOAuth.badgeLabel).toBe("Reconnect with App Password");
 
     const imapProblem = getReplyCapabilityInfo({
       id: "3",
@@ -90,10 +141,15 @@ describe("warmup-ui helpers", () => {
       imap_host: "imap.gmail.com",
       has_imap_password: true,
       has_reply_detection: false,
+      imap_check_status: "error",
+      imap_check_error: "IMAP poll error (ETIMEDOUT) at 2026-12-01T16:45:00.000Z: Socket timeout",
       reply_detection_reason: "IMAP poll error (ETIMEDOUT) at 2026-12-01T16:45:00.000Z: Socket timeout",
     });
     expect(imapProblem.capable).toBe(false);
-    expect(imapProblem.badgeLabel).toBe("Reply detection problem (IMAP error)");
+    expect(imapProblem.state).toBe("error");
+    expect(imapProblem.variant).toBe("danger");
+    expect(imapProblem.badgeLabel).toContain("Error:");
+    expect(imapProblem.badgeLabel).toContain("ETIMEDOUT");
     expect(imapProblem.tooltipContent).toContain("ETIMEDOUT");
   });
 });
