@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState, useEffect, useRef, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -47,8 +48,15 @@ function GoogleSheetsIcon({ className = "w-4 h-4" }: { className?: string }) {
 }
 
 export interface ComprehensiveLead {
+  id?: string;
+  search_id?: string;
   // Company Info (1 - 10)
   company_name: string;
+  email?: string;
+  email_status?: string;
+  email_type?: string;
+  email_source?: string;
+  additional_emails?: string[];
   company_emails: string[];
   company_phones: string[];
   company_website?: string;
@@ -261,6 +269,7 @@ export function LiveLeadsFinder({
   isConfigured?: boolean;
   trialExpired?: boolean;
 }) {
+  const router = useRouter();
   const isGoogleMaps = source === "google_maps";
   const isMeta = source === "meta_ads";
   const isLinkedIn = source === "linkedin";
@@ -1020,69 +1029,122 @@ export function LiveLeadsFinder({
     const controller = new AbortController();
     abortControllerRef.current = controller;
     setScraping(true);
-    setStatusMessage("Crawling websites & searching web directories for authentic emails, phone numbers, founder/manager names & socials...");
+    setStatusMessage("Crawling websites & saving emails found on business websites to your Leads database...");
 
     try {
-      const res = await fetch("/api/v1/leads/webscrape", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          items: leads.map((l) => ({
-            company_name: l.company_name,
-            website: l.company_website || l.website,
-            company_location: l.company_location || l.address || l.city,
-            company_phones: l.company_phones,
-            company_emails: l.company_emails,
-            founder_name: l.founder_name,
-            manager_name: l.manager_name,
-            company_facebook: l.company_facebook,
-            company_instagram: l.company_instagram,
-            company_linkedin: l.company_linkedin,
-          })),
-        }),
-        signal: controller.signal,
-      });
+      const chunkSize = 25;
+      const scrapedItems: any[] = [];
 
-      const data = await res.json();
-      if (data.data && Array.isArray(data.data)) {
+      for (let i = 0; i < leads.length; i += chunkSize) {
+        if (controller.signal.aborted) break;
+        const batch = leads.slice(i, i + chunkSize);
+        const res = await fetch("/api/v1/leads/webscrape", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            searchId: activeSearchId || undefined,
+            items: batch.map((l) => ({
+              id: l.id,
+              search_id: l.search_id || activeSearchId || undefined,
+              company_name: l.company_name,
+              website: l.company_website || l.website,
+              company_location: l.company_location || l.address || l.city,
+              company_phones: l.company_phones,
+              company_emails: l.company_emails,
+              email: l.email || l.company_emails?.[0],
+              founder_name: l.founder_name,
+              manager_name: l.manager_name,
+              company_facebook: l.company_facebook,
+              company_instagram: l.company_instagram,
+              company_linkedin: l.company_linkedin,
+            })),
+          }),
+          signal: controller.signal,
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        if (data.data && Array.isArray(data.data)) {
+          scrapedItems.push(...data.data);
+        }
+      }
+
+      if (scrapedItems.length > 0) {
+        const byId = new Map<string, any>();
         const byName = new Map<string, any>();
         const bySite = new Map<string, any>();
 
-        for (const item of data.data) {
+        for (const item of scrapedItems) {
+          if (item.id) byId.set(String(item.id), item);
           if (item.company_name) byName.set(item.company_name.toLowerCase().trim(), item);
-          if (item.company_website) bySite.set(item.company_website.replace(/\/+$/, "").toLowerCase(), item);
+          if (item.company_website && item.company_website !== "Not Available") {
+            bySite.set(item.company_website.replace(/\/+$/, "").toLowerCase(), item);
+          }
         }
 
-        setLeads((prev) =>
-          prev.map((lead) => {
-            const nameKey = (lead.company_name || "").toLowerCase().trim();
-            const siteKey = (lead.company_website || lead.website || "").replace(/\/+$/, "").toLowerCase();
-            const scraped: any = byName.get(nameKey) || bySite.get(siteKey);
-            if (!scraped) return lead;
+        const mergeScrapedIntoLead = (lead: ComprehensiveLead): ComprehensiveLead => {
+          const nameKey = (lead.company_name || "").toLowerCase().trim();
+          const siteKey = (lead.company_website || lead.website || "").replace(/\/+$/, "").toLowerCase();
+          const scraped: any =
+            (lead.id ? byId.get(String(lead.id)) : undefined) ||
+            byName.get(nameKey) ||
+            (siteKey ? bySite.get(siteKey) : undefined);
+          if (!scraped) return lead;
 
-            return {
-              ...lead,
-              company_website: scraped.company_website || lead.company_website || lead.website,
-              company_emails: scraped.company_emails?.length ? scraped.company_emails : lead.company_emails,
-              company_phones: scraped.company_phones?.length ? scraped.company_phones : lead.company_phones,
-              company_facebook: scraped.company_facebook || lead.company_facebook,
-              company_instagram: scraped.company_instagram || lead.company_instagram,
-              company_linkedin: scraped.company_linkedin || lead.company_linkedin,
-              company_tiktok: scraped.company_tiktok || lead.company_tiktok,
-              company_youtube: scraped.company_youtube || lead.company_youtube,
-              founder_name: scraped.founder_name || lead.founder_name,
-              founder_emails: scraped.founder_emails?.length ? scraped.founder_emails : lead.founder_emails,
-              founder_phones: scraped.founder_phones?.length ? scraped.founder_phones : lead.founder_phones,
-              founder_socials: scraped.founder_socials?.length ? scraped.founder_socials : lead.founder_socials,
-              manager_name: scraped.manager_name || lead.manager_name,
-              manager_emails: scraped.manager_emails?.length ? scraped.manager_emails : lead.manager_emails,
-              manager_phones: scraped.manager_phones?.length ? scraped.manager_phones : lead.manager_phones,
-              manager_socials: scraped.manager_socials?.length ? scraped.manager_socials : lead.manager_socials,
-            };
-          })
-        );
-        setStatusMessage(`Webscrape completed: Processed genuine data from business websites and search discovery.`);
+          return {
+            ...lead,
+            id: scraped.id || lead.id,
+            search_id: scraped.search_id || lead.search_id || activeSearchId || undefined,
+            email: scraped.email || scraped.company_emails?.[0] || lead.email,
+            email_status: scraped.email_status || lead.email_status,
+            email_type: scraped.email_type || lead.email_type,
+            email_source: scraped.email_source || (scraped.company_emails?.length ? "web_scrape" : lead.email_source),
+            additional_emails: scraped.additional_emails?.length ? scraped.additional_emails : lead.additional_emails,
+            company_website: scraped.company_website || lead.company_website || lead.website,
+            website: scraped.website || scraped.company_website || lead.website,
+            company_emails: scraped.company_emails?.length ? scraped.company_emails : lead.company_emails,
+            company_phones: scraped.company_phones?.length ? scraped.company_phones : lead.company_phones,
+            company_facebook: scraped.company_facebook || lead.company_facebook,
+            company_instagram: scraped.company_instagram || lead.company_instagram,
+            company_linkedin: scraped.company_linkedin || lead.company_linkedin,
+            company_tiktok: scraped.company_tiktok || lead.company_tiktok,
+            company_youtube: scraped.company_youtube || lead.company_youtube,
+            founder_name: scraped.founder_name || lead.founder_name,
+            founder_emails: scraped.founder_emails?.length ? scraped.founder_emails : lead.founder_emails,
+            founder_phones: scraped.founder_phones?.length ? scraped.founder_phones : lead.founder_phones,
+            founder_socials: scraped.founder_socials?.length ? scraped.founder_socials : lead.founder_socials,
+            manager_name: scraped.manager_name || lead.manager_name,
+            manager_emails: scraped.manager_emails?.length ? scraped.manager_emails : lead.manager_emails,
+            manager_phones: scraped.manager_phones?.length ? scraped.manager_phones : lead.manager_phones,
+            manager_socials: scraped.manager_socials?.length ? scraped.manager_socials : lead.manager_socials,
+            extra: scraped.extra || lead.extra,
+          };
+        };
+
+        setLeads((prev) => prev.map(mergeScrapedIntoLead));
+        setSelectedLead((prev) => (prev ? mergeScrapedIntoLead(prev) : null));
       }
+
+      // Sync Maps results table from persisted search leads if activeSearchId is present
+      if (activeSearchId) {
+        try {
+          const syncRes = await fetch(`/api/v1/leads/searches/${activeSearchId}`);
+          if (syncRes.ok) {
+            const syncData = await syncRes.json();
+            if (Array.isArray(syncData?.data?.leads) && syncData.data.leads.length > 0) {
+              setLeads(syncData.data.leads);
+            }
+          }
+        } catch {
+          // Non-fatal: client state already merged above
+        }
+      }
+
+      // Refresh Next.js router cache so /app/leads shows persisted emails without manual reload
+      router.refresh();
+      setStatusMessage("Webscrape completed: Saved emails found on websites (unverified) to your Leads table.");
     } catch (err: any) {
       if (err.name === "AbortError") {
         setStatusMessage("Web scraping canceled by user.");
@@ -1933,7 +1995,7 @@ export function LiveLeadsFinder({
                   <div className="flex items-center justify-between pb-2 border-b border-border/60">
                     <div>
                       <span className="font-bold text-xs text-fg">Filter Leads by Available Data</span>
-                      <p className="text-[10px] text-muted">Tick boxes to only show leads possessing this verified info.</p>
+                      <p className="text-[10px] text-muted">Tick boxes to only show leads where this website-scraped info was found.</p>
                     </div>
                     {requiredFields.length > 0 && (
                       <button
@@ -2141,7 +2203,7 @@ export function LiveLeadsFinder({
             <div className="flex items-center gap-2">
               <FileSpreadsheet size={18} className="shrink-0 text-emerald-400" />
               <span>
-                Google Spreadsheet is live in your Google Drive! All {activeExportLeads.length} leads populated with verified 25 columns.
+                Google Spreadsheet is live in your Google Drive! All {activeExportLeads.length} leads populated with 25 columns.
               </span>
             </div>
             <a
@@ -2492,7 +2554,7 @@ export function LiveLeadsFinder({
                   </div>
                   <div className="col-span-3">Company &amp; Size</div>
                   <div className="col-span-2">Location</div>
-                  <div className="col-span-3">Verified Contacts</div>
+                  <div className="col-span-3">Contacts</div>
                   <div className="col-span-1 text-center">Action</div>
                 </div>
               )
@@ -3004,22 +3066,32 @@ export function LiveLeadsFinder({
                           </div>
                         </div>
 
-                        {/* 4. Verified Contacts (col-span-3) */}
+                        {/* 4. Extracted Contacts (col-span-3) */}
                         <div className="lg:col-span-3 space-y-1.5 min-w-0">
                           <div className="lg:hidden text-[10px] uppercase font-bold text-muted">Contacts:</div>
                           <div className="space-y-1">
                             {founderEmails.length > 0 || companyEmails.length > 0 || l.extra?.founder_email ? (
-                              Array.from(new Set([...founderEmails, ...companyEmails, l.extra?.founder_email].filter(Boolean))).map((em: any, emIdx: number) => (
-                                <div
-                                  key={emIdx}
-                                  className="badge border-emerald-500/30 text-emerald-400 bg-emerald-500/10 font-mono text-[10px] px-2 py-0.5 flex items-center gap-1.5 rounded-md break-all truncate"
-                                  title={`Verified Email: ${em}`}
-                                >
-                                  <Mail size={10} className="shrink-0 text-emerald-400" />
-                                  <span className="truncate">{em}</span>
-                                  <span className="ml-auto text-[8px] bg-emerald-500/20 px-1 rounded uppercase font-sans">verified</span>
-                                </div>
-                              ))
+                              Array.from(new Set([...founderEmails, ...companyEmails, l.extra?.founder_email].filter(Boolean))).map((em: any, emIdx: number) => {
+                                const isEmailVerified =
+                                  l.email_status === "valid" || l.extra?.email_status === "verified";
+                                return (
+                                  <div
+                                    key={emIdx}
+                                    className="badge border-border text-fg bg-surface-2/50 font-mono text-[10px] px-2 py-0.5 flex items-center gap-1.5 rounded-md break-all truncate"
+                                    title={
+                                      isEmailVerified
+                                        ? `Verified Email: ${em}`
+                                        : `Found on website (unverified): ${em}`
+                                    }
+                                  >
+                                    <Mail size={10} className="shrink-0 text-brand" />
+                                    <span className="truncate">{em}</span>
+                                    <span className="ml-auto text-[8px] bg-surface border border-border px-1 rounded uppercase font-sans text-muted">
+                                      {isEmailVerified ? "verified" : "unverified"}
+                                    </span>
+                                  </div>
+                                );
+                              })
                             ) : (
                               <span className="text-muted text-[10px] italic block">Email: Not Available</span>
                             )}
@@ -3161,16 +3233,26 @@ export function LiveLeadsFinder({
                         <div className="lg:hidden text-[10px] uppercase font-bold text-muted">Company Contacts:</div>
                         <div className="space-y-1">
                           {companyEmails.length > 0 ? (
-                            companyEmails.map((em, idx) => (
-                              <div
-                                key={idx}
-                                className="badge border-border text-fg font-mono text-[10px] px-2 py-0.5 flex items-center gap-1.5 rounded-md break-all"
-                                title={`Company Email: ${em}`}
-                              >
-                                <Mail size={10} className="shrink-0 text-brand" />
-                                <span className="truncate">{em}</span>
-                              </div>
-                            ))
+                            companyEmails.map((em, idx) => {
+                              const isVerifiedEmail = l.email_status === "valid";
+                              return (
+                                <div
+                                  key={idx}
+                                  className="badge border-border text-fg font-mono text-[10px] px-2 py-0.5 flex items-center gap-1.5 rounded-md break-all"
+                                  title={
+                                    isVerifiedEmail
+                                      ? `Verified Email: ${em}`
+                                      : `Email found on website (not verified): ${em}`
+                                  }
+                                >
+                                  <Mail size={10} className="shrink-0 text-brand" />
+                                  <span className="truncate">{em}</span>
+                                  <span className="ml-auto text-[8px] px-1 rounded bg-surface-2 text-muted font-sans shrink-0">
+                                    {isVerifiedEmail ? "verified" : "website · unverified"}
+                                  </span>
+                                </div>
+                              );
+                            })
                           ) : (
                             <span className="text-muted text-[10px] italic block">Email: Not Available</span>
                           )}
@@ -3853,20 +3935,30 @@ export function LiveLeadsFinder({
               {/* Section 1: Person Direct Contacts */}
               <div className="space-y-3 rounded-2xl border border-sky-500/30 bg-sky-500/5 p-4">
                 <h4 className="text-xs font-bold text-sky-400 uppercase tracking-wider flex items-center gap-2">
-                  <User size={14} /> Verified Decision Maker Contacts
+                  <User size={14} /> Decision Maker &amp; Website Contacts
                 </h4>
                 <div className="grid gap-3 sm:grid-cols-2 text-xs">
                   <div>
-                    <span className="text-muted block text-[11px] mb-1">Direct Verified Email</span>
+                    <span className="text-muted block text-[11px] mb-1">
+                      {selectedLead.email_status === "valid" || selectedLead.extra?.email_status === "verified"
+                        ? "Direct Verified Email"
+                        : "Email Found on Website (unverified)"}
+                    </span>
                     {selectedLead.founder_emails?.length || selectedLead.extra?.founder_email || selectedLead.company_emails?.length ? (
                       <div className="space-y-1 font-mono text-[11px] text-fg">
-                        {Array.from(new Set([...(selectedLead.founder_emails || []), ...(selectedLead.company_emails || []), selectedLead.extra?.founder_email].filter(Boolean))).map((em, idx) => (
-                          <div key={idx} className="flex items-center gap-1.5">
-                            <Mail size={11} className="text-emerald-400 shrink-0" />
-                            <span className="font-semibold text-emerald-300">{em}</span>
-                            <span className="badge border-emerald-500/30 text-emerald-400 bg-emerald-500/10 text-[9px] px-1 py-0">verified</span>
-                          </div>
-                        ))}
+                        {Array.from(new Set([...(selectedLead.founder_emails || []), ...(selectedLead.company_emails || []), selectedLead.extra?.founder_email].filter(Boolean))).map((em, idx) => {
+                          const isModalVerified =
+                            selectedLead.email_status === "valid" || selectedLead.extra?.email_status === "verified";
+                          return (
+                            <div key={idx} className="flex items-center gap-1.5">
+                              <Mail size={11} className="text-brand shrink-0" />
+                              <span className="font-semibold text-fg">{em}</span>
+                              <span className="badge border-border text-muted bg-surface-2 text-[9px] px-1 py-0">
+                                {isModalVerified ? "verified" : "unverified"}
+                              </span>
+                            </div>
+                          );
+                        })}
                       </div>
                     ) : (
                       <span className="text-muted italic text-[11px]">Direct email not available</span>

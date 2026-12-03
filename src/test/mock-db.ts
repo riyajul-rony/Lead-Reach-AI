@@ -1384,7 +1384,14 @@ class LocalDevMockDb {
       return items;
     },
     findFirst: async ({ where }: any = {}) => {
-      return localDevStore.findLead((l) => (!where?.user_id || l.user_id === where.user_id) && (!where?.id || l.id === where.id));
+      return localDevStore.findLead((l) => {
+        if (where?.user_id && l.user_id !== where.user_id) return false;
+        if (where?.id && l.id !== where.id) return false;
+        if (where?.search_id && l.search_id !== where.search_id) return false;
+        if (where?.dedupe_key && l.dedupe_key !== where.dedupe_key) return false;
+        if (where?.email?.not === null && (l.email === null || l.email === undefined)) return false;
+        return true;
+      });
     },
     findUnique: async ({ where }: any = {}) => {
       return localDevStore.findLead((l) => l.id === where.id);
@@ -1396,6 +1403,7 @@ class LocalDevMockDb {
       return localDevStore.getLeads((l) => {
         if (where?.user_id && l.user_id !== where.user_id) return false;
         if (where?.search_id && l.search_id !== where.search_id) return false;
+        if (where?.email?.not === null && (l.email === null || l.email === undefined)) return false;
         if (where?.id?.in && Array.isArray(where.id.in) && !where.id.in.includes(l.id)) return false;
         return true;
       }).length;

@@ -25,6 +25,7 @@ export default async function LeadSearchSourcePage({
       <div className="flex items-center gap-2 text-xs text-muted">
         <Link
           href="/app/leads"
+          prefetch={false}
           className="hover:text-fg transition-colors flex items-center gap-1.5 font-medium"
         >
           <ArrowLeft size={14} /> Back to Leads

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Download, Check } from "lucide-react";
+import { Download, Check, ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   STANDARD_EXPORT_HEADERS,
@@ -21,6 +21,9 @@ export function PastSearchExportButton({
   source = "search",
 }: PastSearchExportButtonProps) {
   const [downloaded, setDownloaded] = useState(false);
+  const [exportingSheets, setExportingSheets] = useState(false);
+  const [sheetUrl, setSheetUrl] = useState<string | null>(null);
+  const [sheetMsg, setSheetMsg] = useState<string | null>(null);
 
   const handleDownload = () => {
     if (!leads || leads.length === 0) return;
@@ -37,16 +40,71 @@ export function PastSearchExportButton({
     setTimeout(() => setDownloaded(false), 2500);
   };
 
+  const handleGoogleSheetsExport = async () => {
+    if (!leads || leads.length === 0) return;
+    setExportingSheets(true);
+    setSheetMsg(null);
+    try {
+      const rows = leads.map(formatLeadRowForExport);
+      const res = await fetch("/api/v1/leads/export/google-sheets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          leads,
+          headers: STANDARD_EXPORT_HEADERS,
+          rows,
+          title: `Lead Reach AI Leads - ${searchTitle} (${new Date().toLocaleDateString()})`,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.message || data.error || "Google Sheets export failed");
+      }
+      if (data.spreadsheetUrl) {
+        setSheetUrl(data.spreadsheetUrl);
+        window.open(data.spreadsheetUrl, "_blank");
+      }
+    } catch (err: any) {
+      setSheetMsg(err.message || "Google Sheets export failed");
+      setTimeout(() => setSheetMsg(null), 5000);
+    } finally {
+      setExportingSheets(false);
+    }
+  };
+
   return (
-    <Button
-      variant="secondary"
-      size="sm"
-      onClick={handleDownload}
-      disabled={!leads || leads.length === 0}
-      icon={downloaded ? <Check size={13} className="text-success" /> : <Download size={13} />}
-      title="Download CSV spreadsheet of these leads"
-    >
-      {downloaded ? "Downloaded!" : `Download CSV (${leads.length})`}
-    </Button>
+    <div className="inline-flex flex-wrap items-center gap-2">
+      <Button
+        variant="secondary"
+        size="sm"
+        onClick={handleDownload}
+        disabled={!leads || leads.length === 0}
+        icon={downloaded ? <Check size={13} className="text-success" /> : <Download size={13} />}
+        title="Download CSV spreadsheet of these leads"
+      >
+        {downloaded ? "Downloaded!" : `Download CSV (${leads.length})`}
+      </Button>
+      <Button
+        variant="secondary"
+        size="sm"
+        onClick={handleGoogleSheetsExport}
+        disabled={!leads || leads.length === 0 || exportingSheets}
+        loading={exportingSheets}
+        title="Export these leads to Google Sheets"
+      >
+        {exportingSheets ? "Exporting..." : "Google Sheets"}
+      </Button>
+      {sheetUrl && (
+        <a
+          href={sheetUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="text-xs text-success hover:underline inline-flex items-center gap-1"
+        >
+          Open Sheet <ExternalLink size={11} />
+        </a>
+      )}
+      {sheetMsg && <span className="text-[11px] text-warning">{sheetMsg}</span>}
+    </div>
   );
 }

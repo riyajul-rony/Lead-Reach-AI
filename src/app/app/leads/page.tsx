@@ -15,11 +15,14 @@ import { requireUser } from "@/server/auth/guards";
 import { isApifyConfigured } from "@/server/providers/leads/apify/config";
 import { getTrialStatus } from "@/server/billing/trial";
 import { Pagination } from "@/components/pagination";
+import { PastSearchExportButton } from "@/components/leads/past-search-export-button";
 import { parsePageParam } from "@/lib/query-params";
 import { PageHeader } from "@/components/ui/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+
+export const dynamic = "force-dynamic";
 
 export const metadata = {
   title: "Lead Generation — Lead Reach AI",
@@ -97,12 +100,21 @@ export default async function LeadsOverviewPage({
         id: true,
         company_name: true,
         email: true,
+        email_status: true,
+        email_source: true,
+        additional_emails: true,
         phone: true,
         phone_raw: true,
         website: true,
         rating: true,
+        reviews_count: true,
         city: true,
         address: true,
+        source: true,
+        facebook_url: true,
+        instagram_url: true,
+        linkedin_url: true,
+        extra: true,
         collected_at: true,
       },
     }),
@@ -270,15 +282,18 @@ export default async function LeadsOverviewPage({
               Gathered Leads ({totalLeadsCount.toLocaleString()})
             </h2>
             <p className="text-xs text-text-muted mt-0.5">
-              Enriched with verified business emails, phone numbers, and websites.
+              Enriched with business emails found on websites (unverified), phone numbers, and websites.
             </p>
           </div>
           {leads.length > 0 && (
-            <Link href="/app/outreach/new">
-              <Button variant="primary" size="sm" icon={<Send size={13} />}>
-                Launch Outreach
-              </Button>
-            </Link>
+            <div className="flex flex-wrap items-center gap-2">
+              <PastSearchExportButton leads={leads} searchTitle="gathered-leads" source="all" />
+              <Link href="/app/outreach/new">
+                <Button variant="primary" size="sm" icon={<Send size={13} />}>
+                  Launch Outreach
+                </Button>
+              </Link>
+            </div>
           )}
         </div>
 
@@ -311,7 +326,30 @@ export default async function LeadsOverviewPage({
                     <td className="py-2.5 px-3 font-medium text-text">{l.company_name}</td>
                     <td className="py-2.5 px-3">
                       {l.email ? (
-                        <span className="font-mono text-text">{l.email}</span>
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-text">{l.email}</span>
+                            {Array.isArray(l.additional_emails) && l.additional_emails.length > 0 && (
+                              <span
+                                className="text-[10px] px-1.5 py-0.2 rounded border border-border bg-bg-subtle text-text-muted font-mono"
+                                title={l.additional_emails.join(", ")}
+                              >
+                                +{l.additional_emails.length}
+                              </span>
+                            )}
+                            <Badge
+                              variant={l.email_status === "valid" ? "success" : "neutral"}
+                              size="sm"
+                              className="text-[10px] py-0 px-1.5"
+                            >
+                              {l.email_status === "valid"
+                                ? "Verified"
+                                : l.email_source === "web_scrape"
+                                  ? "Website (unverified)"
+                                  : "Unverified"}
+                            </Badge>
+                          </div>
+                        </div>
                       ) : (
                         <span className="text-text-subtle italic">Not found</span>
                       )}
