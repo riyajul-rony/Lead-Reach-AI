@@ -1,6 +1,7 @@
 import { formatSocialUrl, normalizeAndRankLeadEmails } from "./enrichment";
 import { normalizeMetaAdStartDateIso } from "@/lib/meta-ads-date";
 import { cleanMetaAdUrl, hasUnresolvedTemplatePlaceholder } from "@/lib/meta-ads-url";
+import { normalizePersonName } from "@/lib/person-name";
 
 /**
  * Standardizes raw database lead records into the 18-attribute comprehensive structure
@@ -33,8 +34,17 @@ export function formatLeadRecord(r: any, locationHint = "") {
     ? [phone]
     : [];
 
-  const founderName = prof?.founder_name || r.extra?.founder_name || undefined;
-  const managerName = prof?.manager_name || r.extra?.manager_name || undefined;
+  const isLinkedInLead = Boolean(
+    r.source === "linkedin" ||
+      r.extra?.source === "linkedin" ||
+      (Array.isArray(r.extra?.decision_makers) && r.extra.decision_makers.length > 0)
+  );
+  const rawFounderName = prof?.founder_name || r.extra?.founder_name || undefined;
+  const rawManagerName = prof?.manager_name || r.extra?.manager_name || undefined;
+  const founderName =
+    rawFounderName && isLinkedInLead ? normalizePersonName(rawFounderName) : rawFounderName;
+  const managerName =
+    rawManagerName && isLinkedInLead ? normalizePersonName(rawManagerName) : rawManagerName;
 
   const founderEmailsList = founderName && prof?.founder_emails?.length
     ? prof.founder_emails
@@ -135,7 +145,13 @@ export function formatLeadRecord(r: any, locationHint = "") {
     start_date: normalizeMetaAdStartDateIso(
       r.extra?.start_date || r.extra?.first_seen_date || r.extra?.ads?.[0]?.startDate
     ),
-    decision_makers: r.extra?.decision_makers || [],
+    decision_makers: Array.isArray(r.extra?.decision_makers)
+      ? r.extra.decision_makers.map((dm: any) =>
+          dm && typeof dm === "object" && isLinkedInLead && dm.name
+            ? { ...dm, name: normalizePersonName(dm.name) }
+            : dm
+        )
+      : [],
     company_size: r.extra?.company_size || undefined,
     industry: r.extra?.industry || r.business_type || undefined,
     extra: r.extra || undefined,
