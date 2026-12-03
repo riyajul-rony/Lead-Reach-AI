@@ -16,6 +16,7 @@ import { isApifyConfigured } from "@/server/providers/leads/apify/config";
 import { getTrialStatus } from "@/server/billing/trial";
 import { Pagination } from "@/components/pagination";
 import { PastSearchExportButton } from "@/components/leads/past-search-export-button";
+import { cleanMetaAdUrl, hasUnresolvedTemplatePlaceholder } from "@/lib/meta-ads-url";
 import { parsePageParam } from "@/lib/query-params";
 import { PageHeader } from "@/components/ui/page-header";
 import { Badge } from "@/components/ui/badge";
@@ -356,19 +357,40 @@ export default async function LeadsOverviewPage({
                     </td>
                     <td className="py-2.5 px-3 text-text-muted">{l.phone || l.phone_raw || "—"}</td>
                     <td className="py-2.5 px-3">
-                      {l.website ? (
-                        <a
-                          href={l.website.startsWith("http") ? l.website : `https://${l.website}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-text hover:underline flex items-center gap-1 max-w-[150px] truncate"
-                        >
-                          <Globe size={11} className="text-text-subtle shrink-0" />{" "}
-                          {l.website.replace(/^https?:\/\//, "")}
-                        </a>
-                      ) : (
-                        <span className="text-text-subtle">—</span>
-                      )}
+                      {(() => {
+                        if (!l.website) return <span className="text-text-subtle">-</span>;
+                        const needsClean =
+                          l.source === "meta_ads" || hasUnresolvedTemplatePlaceholder(l.website);
+                        if (needsClean) {
+                          const cleaned = cleanMetaAdUrl(l.website);
+                          if (!cleaned) return <span className="text-text-subtle">-</span>;
+                          return (
+                            <a
+                              href={cleaned.cleanUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={cleaned.cleanUrl}
+                              className="text-text hover:underline flex items-center gap-1 max-w-[150px] truncate"
+                            >
+                              <Globe size={11} className="text-text-subtle shrink-0" />{" "}
+                              <span className="truncate">{cleaned.domain}</span>
+                            </a>
+                          );
+                        }
+                        const href = l.website.startsWith("http") ? l.website : `https://${l.website}`;
+                        return (
+                          <a
+                            href={href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={href}
+                            className="text-text hover:underline flex items-center gap-1 max-w-[150px] truncate"
+                          >
+                            <Globe size={11} className="text-text-subtle shrink-0" />{" "}
+                            <span className="truncate">{l.website.replace(/^https?:\/\//, "")}</span>
+                          </a>
+                        );
+                      })()}
                     </td>
                     <td className="py-2.5 px-3 font-medium text-text">
                       {l.rating ? (

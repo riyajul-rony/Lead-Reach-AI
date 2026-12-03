@@ -40,6 +40,7 @@ import {
   resolveLeadRunningDays,
   resolveLeadStartDateRaw,
 } from "@/lib/meta-ads-date";
+import { cleanMetaAdUrl } from "@/lib/meta-ads-url";
 
 function GoogleSheetsIcon({ className = "w-4 h-4" }: { className?: string }) {
   return (
@@ -420,9 +421,9 @@ export function LiveLeadsFinder({
         });
       }
       if (metaFilterHasWebsite === "yes") {
-        result = result.filter((l) => Boolean(l.company_website || l.website));
+        result = result.filter((l) => Boolean(cleanMetaAdUrl(l.company_website || l.website)));
       } else if (metaFilterHasWebsite === "no") {
-        result = result.filter((l) => !l.company_website && !l.website);
+        result = result.filter((l) => !cleanMetaAdUrl(l.company_website || l.website));
       }
     }
 
@@ -2911,22 +2912,23 @@ export function LiveLeadsFinder({
                         {/* 4. Landing Page & Country (col-span-2) */}
                         <div className="lg:col-span-2 space-y-1.5 min-w-0">
                           <div className="lg:hidden text-[10px] uppercase font-bold text-muted">Landing Page &amp; Country:</div>
-                          {l.company_website || l.website ? (
-                            <a
-                              href={l.company_website || l.website}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-brand-2 hover:text-brand inline-flex items-center gap-1 font-mono text-[11px] underline underline-offset-2 break-all"
-                              title={l.company_website || l.website}
-                            >
-                              <span className="truncate max-w-[170px]">
-                                {l.extra?.landing_domain || (l.company_website || l.website || "").replace(/^https?:\/\//, "").replace(/\/$/, "")}
-                              </span>
-                              <ExternalLink size={10} className="shrink-0" />
-                            </a>
-                          ) : (
-                            <span className="text-muted text-[11px] italic block">No Landing Page</span>
-                          )}
+                          {(() => {
+                            const cleaned = cleanMetaAdUrl(l.company_website || l.website);
+                            return cleaned ? (
+                              <a
+                                href={cleaned.cleanUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-brand-2 hover:text-brand inline-flex items-center gap-1 font-mono text-[11px] underline underline-offset-2 max-w-full"
+                                title={cleaned.cleanUrl}
+                              >
+                                <span className="truncate max-w-[170px]">{cleaned.domain}</span>
+                                <ExternalLink size={10} className="shrink-0" />
+                              </a>
+                            ) : (
+                              <span className="text-muted text-[11px] font-mono block">-</span>
+                            );
+                          })()}
                           <div className="flex items-center gap-1.5 text-[10px] text-muted">
                             <MapPin size={11} className="text-brand shrink-0" />
                             <span>{l.company_location || l.city || metaCountry}</span>
@@ -3652,19 +3654,23 @@ export function LiveLeadsFinder({
               <div className="grid gap-4 sm:grid-cols-2 text-xs rounded-2xl border border-border/70 bg-surface-2/40 p-4">
                 <div>
                   <span className="text-muted block text-[11px] mb-1">Target Landing Page / Website</span>
-                  {selectedLead.company_website || selectedLead.website ? (
-                    <a
-                      href={selectedLead.company_website || selectedLead.website}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-brand-2 hover:underline inline-flex items-center gap-1 font-mono text-xs break-all"
-                    >
-                      <span>{selectedLead.company_website || selectedLead.website}</span>
-                      <ExternalLink size={11} className="shrink-0" />
-                    </a>
-                  ) : (
-                    <span className="text-muted italic">No landing URL detected</span>
-                  )}
+                  {(() => {
+                    const cleaned = cleanMetaAdUrl(selectedLead.company_website || selectedLead.website);
+                    return cleaned ? (
+                      <a
+                        href={cleaned.cleanUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={cleaned.cleanUrl}
+                        className="text-brand-2 hover:underline inline-flex items-center gap-1 font-mono text-xs max-w-full"
+                      >
+                        <span className="truncate max-w-[260px]">{cleaned.domain}</span>
+                        <ExternalLink size={11} className="shrink-0" />
+                      </a>
+                    ) : (
+                      <span className="text-muted font-mono text-xs">-</span>
+                    );
+                  })()}
                 </div>
 
                 <div>
@@ -3817,17 +3823,23 @@ export function LiveLeadsFinder({
                                 CTA: {ad.ctaText}
                               </span>
                             )}
-                            {ad.landingUrl && (
-                              <a
-                                href={ad.landingUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-brand-2 hover:underline inline-flex items-center gap-1 text-[11px] font-mono break-all"
-                              >
-                                <span>{ad.landingUrl}</span>
-                                <ExternalLink size={10} className="shrink-0" />
-                              </a>
-                            )}
+                            {(() => {
+                              const cleanedAdUrl = cleanMetaAdUrl(ad.landingUrl);
+                              return cleanedAdUrl ? (
+                                <a
+                                  href={cleanedAdUrl.cleanUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={cleanedAdUrl.cleanUrl}
+                                  className="text-brand-2 hover:underline inline-flex items-center gap-1 text-[11px] font-mono max-w-[240px]"
+                                >
+                                  <span className="truncate">{cleanedAdUrl.domain}</span>
+                                  <ExternalLink size={10} className="shrink-0" />
+                                </a>
+                              ) : ad.landingUrl ? (
+                                <span className="text-muted text-[11px] font-mono">-</span>
+                              ) : null;
+                            })()}
                           </div>
 
                           {ad.platforms && ad.platforms.length > 0 && (
