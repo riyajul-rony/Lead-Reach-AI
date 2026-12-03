@@ -77,6 +77,8 @@ describe("Retry Safety & Duplicate-Step Prevention", () => {
         hourly_limit: 25,
         daily_limit: 150,
         status: "active",
+        imap_check_status: "ok",
+        imap_checked_at: new Date(),
       },
     });
 
@@ -92,6 +94,7 @@ describe("Retry Safety & Duplicate-Step Prevention", () => {
         days_of_week: [0, 1, 2, 3, 4, 5, 6],
         subject_template: "Initial Outreach",
         body_template: "Hi, initial message.",
+        source_ref: { sender_account_ids: [account.id] },
       },
     });
 
@@ -220,6 +223,8 @@ describe("Retry Safety & Duplicate-Step Prevention", () => {
         hourly_limit: 25,
         daily_limit: 150,
         status: "active",
+        imap_check_status: "ok",
+        imap_checked_at: new Date(),
       },
     });
 
@@ -232,6 +237,7 @@ describe("Retry Safety & Duplicate-Step Prevention", () => {
         status: "running",
         timezone: "UTC",
         send_window: { startHour: 0, endHour: 24 },
+        source_ref: { sender_account_ids: [account.id] },
       },
     });
 

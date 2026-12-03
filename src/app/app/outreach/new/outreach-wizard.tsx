@@ -69,6 +69,9 @@ interface EmailAccountItem {
   has_imap_password?: boolean;
   has_reply_detection?: boolean;
   reply_detection_reason?: string;
+  followup_blocked_error?: string;
+  imap_check_status?: string | null;
+  imap_check_error?: string | null;
   reply_inbox_account_id?: string | null;
   reply_inbox?: { id: string; label: string; from_email: string } | null;
   has_oauth_token?: boolean;
@@ -101,9 +104,17 @@ function isAccountMissingReplyDetection(a: EmailAccountItem): boolean {
   if (typeof a.has_reply_detection === "boolean") {
     return !a.has_reply_detection;
   }
-  const hasDirect = Boolean(a.imap_host && (a.has_imap_password || a.has_imap_password === undefined));
-  const hasLinked = Boolean(a.reply_inbox_account_id || a.reply_inbox);
-  return !hasDirect && !hasLinked;
+  return a.imap_check_status !== "ok";
+}
+
+function formatWizardReplyBlockedMessage(accountsList: EmailAccountItem[]): string {
+  const first = accountsList[0];
+  if (first?.followup_blocked_error) {
+    return first.followup_blocked_error;
+  }
+  const emails = accountsList.map((a) => a.from_email).join(", ");
+  const reason = first?.reply_detection_reason || first?.imap_check_error || "IMAP reply-detection check has not succeeded yet.";
+  return `Cannot use follow-up steps: sender account (${emails}) does not support reply detection (${reason}). Fix the IMAP connection in Email Accounts and run Test to enable follow-ups and stop-on-reply.`;
 }
 
 export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolean } = {}) {
@@ -2319,14 +2330,13 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                           <AlertTriangle size={18} className="text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
                           <div className="space-y-1">
                             <div className="font-bold text-sm text-rose-800 dark:text-rose-300">
-                              For follow-ups and stop-on-reply, connect with App Password + IMAP
+                              Follow-ups blocked: fix the IMAP connection in Email Accounts
                             </div>
                             <p className="text-[11px] text-muted leading-relaxed">
-                              The selected sender inbox (
-                              <strong className="text-fg">
-                                {accountsWithoutReplyDetection.map((a) => a.from_email).join(", ")}
-                              </strong>
-                              ) does not have reply detection configured (no IMAP or linked reply inbox). Because incoming replies cannot be detected, follow-up sequences cannot be safely executed. Only initial emails may be sent.
+                              {formatWizardReplyBlockedMessage(accountsWithoutReplyDetection)}{" "}
+                              <Link href="/app/email-accounts" className="underline font-semibold text-fg">
+                                Open Email Accounts
+                              </Link>
                             </p>
                           </div>
                         </div>
@@ -2351,7 +2361,9 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                     {hasNoReplyDetection && (
                       <div className="p-2.5 rounded-lg border border-amber-500/30 bg-amber-500/5 text-xs flex items-center gap-2 text-amber-800 dark:text-amber-300">
                         <AlertCircle size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
-                        <span>⚠ For follow-ups and stop-on-reply, connect with App Password + IMAP.</span>
+                        <span>
+                          ⚠ {formatWizardReplyBlockedMessage(accountsWithoutReplyDetection)}
+                        </span>
                       </div>
                     )}
                   </>
@@ -2480,7 +2492,7 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
 
                     {hasNoReplyDetection && hasFollowups && (
                       <p className="text-[11px] text-rose-600 dark:text-rose-400 text-center font-medium leading-relaxed">
-                        Cannot launch with follow-up steps: sender account lacks reply detection. For follow-ups and stop-on-reply, connect with App Password + IMAP, or turn off follow-ups.
+                        {formatWizardReplyBlockedMessage(accountsWithoutReplyDetection)}
                       </p>
                     )}
 

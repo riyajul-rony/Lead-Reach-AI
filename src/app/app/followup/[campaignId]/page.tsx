@@ -3,6 +3,8 @@ import type { Prisma } from "@/generated/prisma/client";
 import { ShieldCheck } from "lucide-react";
 import { db } from "@/server/db";
 import { requireUser } from "@/server/auth/guards";
+import { getCampaignFollowUpBlockStatus } from "@/server/email/account-service";
+import { loadExplicitCampaignSenderAccounts } from "@/server/email/dispatch-diagnostics";
 import { FollowupEditor, FollowupStep } from "./followup-editor";
 import { PageHeader } from "@/components/ui/page-header";
 
@@ -30,6 +32,8 @@ export default async function FollowupSequenceBuilderPage({
     select: {
       id: true,
       name: true,
+      user_id: true,
+      source_ref: true,
     } satisfies Prisma.outreach_campaignsSelect,
   });
 
@@ -37,18 +41,23 @@ export default async function FollowupSequenceBuilderPage({
     notFound();
   }
 
-  const stepRows = await db.campaign_steps.findMany({
-    where: { campaign_id: campaignId },
-    orderBy: { step_no: "asc" },
-    select: {
-      step_no: true,
-      delay_days: true,
-      mode: true,
-      subject_template: true,
-      body_template: true,
-      ai_instruction: true,
-    } satisfies Prisma.campaign_stepsSelect,
-  });
+  const [stepRows, senderAccounts] = await Promise.all([
+    db.campaign_steps.findMany({
+      where: { campaign_id: campaignId },
+      orderBy: { step_no: "asc" },
+      select: {
+        step_no: true,
+        delay_days: true,
+        mode: true,
+        subject_template: true,
+        body_template: true,
+        ai_instruction: true,
+      } satisfies Prisma.campaign_stepsSelect,
+    }),
+    loadExplicitCampaignSenderAccounts(campaign),
+  ]);
+
+  const followUpGuard = getCampaignFollowUpBlockStatus(senderAccounts, 1);
 
   const initialSteps: FollowupStep[] = (stepRows || []).map((s: any) => ({
     step_no: s.step_no,
@@ -82,6 +91,8 @@ export default async function FollowupSequenceBuilderPage({
         campaignId={campaignId}
         initialSequenceName={initialName}
         initialSteps={initialSteps}
+        followupBlocked={followUpGuard.blocked}
+        followupBlockMessage={followUpGuard.errorMessage}
       />
     </div>
   );

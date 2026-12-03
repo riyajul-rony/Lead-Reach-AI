@@ -4,8 +4,15 @@ import { logger } from "@/server/logger";
 import { assertLimit } from "@/server/billing/limits";
 import { saveCampaignSequence } from "@/server/email/sequence-service";
 import { queueEmailDispatch } from "@/server/queues";
-import { accountHasWorkingReplyDetection, sanitizeAccount } from "@/server/email/account-service";
-import { computeCampaignWaitingSummary } from "@/server/email/dispatch-diagnostics";
+import {
+  canUseFollowUps,
+  getCampaignFollowUpBlockStatus,
+  sanitizeAccount,
+} from "@/server/email/account-service";
+import {
+  computeCampaignWaitingSummary,
+  loadExplicitCampaignSenderAccounts,
+} from "@/server/email/dispatch-diagnostics";
 import { assertWorkspaceLegalAcknowledgement } from "@/server/legal/acknowledgement";
 import { assertUserWorkspaceSendingActive } from "@/server/workspace/sending-control";
 import { assertTrialActive } from "@/server/billing/trial";
@@ -131,16 +138,21 @@ export async function createOutreachCampaign(userId: string, input: CreateCampai
     throw new Error("No active SMTP/IMAP sender email accounts selected");
   }
 
-  // Pre-launch Reply Detection Guard: block launch if follow-up steps exist but sender lacks reply detection
-  const selectedAccounts = userAccounts.filter((a: any) => validAccountIds.includes(a.id));
+  // Pre-launch Reply Detection Guard: block launch if follow-up steps exist but sender fails canUseFollowUps
+  const userAccountMap = new Map<string, any>(userAccounts.map((a: any) => [a.id, a]));
+  const selectedAccounts = userAccounts
+    .filter((a: any) => validAccountIds.includes(a.id))
+    .map((a: any) =>
+      a.reply_inbox_account_id && !a.reply_inbox
+        ? { ...a, reply_inbox: userAccountMap.get(a.reply_inbox_account_id) || null }
+        : a
+    );
   const hasFollowupSteps = Array.isArray(input.steps) && input.steps.length > 0;
   if (input.launchNow && hasFollowupSteps) {
     for (const acc of selectedAccounts) {
-      const check = accountHasWorkingReplyDetection(acc);
-      if (!check.capable) {
-        throw new Error(
-          `Cannot launch campaign with follow-up steps: sender account (${acc.from_email}) does not support reply detection. For follow-ups and stop-on-reply, connect with App Password + IMAP.`
-        );
+      const check = canUseFollowUps(acc);
+      if (!check.allowed) {
+        throw new Error(check.errorMessage);
       }
     }
   }
@@ -409,12 +421,7 @@ export async function getCampaignDetails(userId: string, campaignId: string) {
   }).catch(() => ({ waitingSummary: null }));
 
   // Load sender accounts (strictly scoped and sanitized to strip encrypted credentials)
-  const senderAccountIds: string[] = campaign.source_ref?.sender_account_ids || [];
-  const rawSenderAccounts = senderAccountIds.length > 0
-    ? await db.email_accounts.findMany({
-        where: { id: { in: senderAccountIds }, user_id: userId },
-      })
-    : [];
+  const rawSenderAccounts = await loadExplicitCampaignSenderAccounts(campaign);
   const senderAccounts = rawSenderAccounts.map(sanitizeAccount);
 
   // Load campaign steps
@@ -427,6 +434,8 @@ export async function getCampaignDetails(userId: string, campaignId: string) {
       });
     }
   } catch {}
+
+  const followUpBlockStatus = getCampaignFollowUpBlockStatus(rawSenderAccounts, steps.length);
 
   // Load A/B test variant performance stats
   const variantStats = await getCampaignVariantStats(campaignId).catch(() => []);
@@ -453,6 +462,7 @@ export async function getCampaignDetails(userId: string, campaignId: string) {
     steps,
     variantStats,
     waitingStatus,
+    followUpBlockStatus,
   };
 }
 
@@ -461,6 +471,63 @@ export async function listCampaigns(userId: string) {
     where: { user_id: userId },
     orderBy: { created_at: "desc" },
   });
+
+  const campaignIds = campaigns.map((c: any) => c.id);
+  const stepCountsMap = new Map<string, number>();
+  const campaignAccountIdsMap = new Map<string, string[]>();
+  const accountsById = new Map<string, any>();
+
+  if (campaignIds.length > 0) {
+    try {
+      const [stepRows, linkRows, userAccounts] = await Promise.all([
+        db.campaign_steps?.findMany
+          ? db.campaign_steps.findMany({
+              where: { campaign_id: { in: campaignIds } },
+              select: { campaign_id: true, step_no: true },
+            })
+          : Promise.resolve([]),
+        db.outreach_campaign_accounts?.findMany
+          ? db.outreach_campaign_accounts.findMany({
+              where: { campaign_id: { in: campaignIds } },
+              select: { campaign_id: true, email_account_id: true },
+            })
+          : Promise.resolve([]),
+        db.email_accounts?.findMany
+          ? db.email_accounts.findMany({
+              where: { user_id: userId },
+              select: {
+                id: true,
+                from_email: true,
+                provider: true,
+                status: true,
+                last_error: true,
+                imap_check_status: true,
+                imap_check_error: true,
+                reply_inbox_account_id: true,
+              },
+            })
+          : Promise.resolve([]),
+      ]);
+
+      for (const s of stepRows || []) {
+        stepCountsMap.set(s.campaign_id, (stepCountsMap.get(s.campaign_id) || 0) + 1);
+      }
+      for (const l of linkRows || []) {
+        if (!l?.campaign_id || !l?.email_account_id) continue;
+        const arr = campaignAccountIdsMap.get(l.campaign_id) || [];
+        arr.push(l.email_account_id);
+        campaignAccountIdsMap.set(l.campaign_id, arr);
+      }
+      for (const a of userAccounts || []) {
+        accountsById.set(a.id, a);
+      }
+      for (const [id, a] of accountsById.entries()) {
+        if (a.reply_inbox_account_id && !a.reply_inbox) {
+          accountsById.set(id, { ...a, reply_inbox: accountsById.get(a.reply_inbox_account_id) || null });
+        }
+      }
+    } catch {}
+  }
 
   const campaignsWithStats = await Promise.all(
     campaigns.map(async (c: any) => {
@@ -481,6 +548,15 @@ export async function listCampaigns(userId: string) {
             }).catch(() => ({ waitingSummary: null }))
           : { waitingSummary: null };
 
+      const linkedIds = campaignAccountIdsMap.get(c.id) || [];
+      const fallbackIds: string[] = Array.isArray(c.source_ref?.sender_account_ids)
+        ? c.source_ref.sender_account_ids
+        : [];
+      const effectiveIds = linkedIds.length > 0 ? linkedIds : fallbackIds;
+      const campaignMailboxes = effectiveIds.map((id) => accountsById.get(id)).filter(Boolean);
+      const stepsCount = stepCountsMap.get(c.id) || 0;
+      const fuBlock = getCampaignFollowUpBlockStatus(campaignMailboxes, stepsCount);
+
       return {
         ...c,
         totalRecipients: total,
@@ -492,6 +568,8 @@ export async function listCampaigns(userId: string) {
         failedCount: failed,
         openedCount: opened,
         waitingSummary: waitingStatus.waitingSummary,
+        followupBlocked: fuBlock.blocked,
+        followupBlockedReason: fuBlock.errorMessage,
       };
     })
   );
@@ -518,6 +596,21 @@ export async function updateCampaignStatus(
     await assertWorkspaceLegalAcknowledgement(userId);
   }
 
+  if (status === "running") {
+    const stepsCount = await db.campaign_steps.count({
+      where: { campaign_id: campaignId },
+    });
+    if (stepsCount > 0) {
+      const campaignAccounts = await loadExplicitCampaignSenderAccounts(campaign);
+      for (const acc of campaignAccounts) {
+        const check = canUseFollowUps(acc);
+        if (!check.allowed) {
+          throw new Error(check.errorMessage);
+        }
+      }
+    }
+  }
+
   const updated = await db.outreach_campaigns.update({
     where: { id: campaignId },
     data: {
@@ -527,27 +620,6 @@ export async function updateCampaignStatus(
   });
 
   if (status === "running") {
-    // Check if campaign has sequence steps and assigned accounts have working reply detection
-    const stepsCount = await db.campaign_steps.count({
-      where: { campaign_id: campaignId },
-    });
-    if (stepsCount > 0) {
-      const campaignAccounts = await db.outreach_campaign_accounts.findMany({
-        where: { campaign_id: campaignId },
-        include: { email_account: true },
-      });
-      for (const ca of campaignAccounts) {
-        if (ca.email_account) {
-          const check = accountHasWorkingReplyDetection(ca.email_account);
-          if (!check.capable) {
-            throw new Error(
-              `Cannot launch campaign with follow-up steps: sender account (${ca.email_account.from_email}) does not support reply detection. For follow-ups and stop-on-reply, connect with App Password + IMAP.`
-            );
-          }
-        }
-      }
-    }
-
     queueEmailDispatch(campaignId).catch((err) => {
       logger.warn({ err, campaignId }, "Could not enqueue dispatch job on status update");
     });

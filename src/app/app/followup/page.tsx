@@ -3,6 +3,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { Plus, ArrowRight, Mail } from "lucide-react";
 import { requireUser } from "@/server/auth/guards";
 import { db } from "@/server/db";
+import { getCampaignFollowUpBlockStatus } from "@/server/email/account-service";
 import { Pagination } from "@/components/pagination";
 import { PageHeader } from "@/components/ui/page-header";
 import { Badge } from "@/components/ui/badge";
@@ -38,6 +39,7 @@ export default async function FollowupOverviewPage({
         name: true,
         status: true,
         mode: true,
+        source_ref: true,
         created_at: true,
       } satisfies Prisma.outreach_campaignsSelect,
     }),
@@ -45,20 +47,56 @@ export default async function FollowupOverviewPage({
   ]);
 
   const campaignIds = userCampaigns.map((c: { id: string }) => c.id);
-  const stepRows =
+  const [stepRows, linkRows, userAccounts] = await Promise.all([
     campaignIds.length > 0
-      ? await db.campaign_steps.findMany({
+      ? db.campaign_steps.findMany({
           where: { campaign_id: { in: campaignIds } },
           select: {
             campaign_id: true,
             step_no: true,
           } satisfies Prisma.campaign_stepsSelect,
         })
-      : [];
+      : Promise.resolve([]),
+    campaignIds.length > 0 && db.outreach_campaign_accounts?.findMany
+      ? db.outreach_campaign_accounts.findMany({
+          where: { campaign_id: { in: campaignIds } },
+          select: { campaign_id: true, email_account_id: true },
+        })
+      : Promise.resolve([]),
+    campaignIds.length > 0
+      ? db.email_accounts.findMany({
+          where: { user_id: user.id },
+          select: {
+            id: true,
+            from_email: true,
+            provider: true,
+            status: true,
+            last_error: true,
+            imap_check_status: true,
+            imap_check_error: true,
+            reply_inbox_account_id: true,
+          },
+        })
+      : Promise.resolve([]),
+  ]);
 
   const stepCountMap = new Map<string, number>();
   for (const row of stepRows) {
     stepCountMap.set(row.campaign_id, (stepCountMap.get(row.campaign_id) || 0) + 1);
+  }
+
+  const accountsById = new Map<string, any>(userAccounts.map((a: any) => [a.id, a]));
+  for (const [id, a] of accountsById.entries()) {
+    if (a.reply_inbox_account_id && !a.reply_inbox) {
+      accountsById.set(id, { ...a, reply_inbox: accountsById.get(a.reply_inbox_account_id) || null });
+    }
+  }
+  const campaignAccountIdsMap = new Map<string, string[]>();
+  for (const l of linkRows || []) {
+    if (!l?.campaign_id || !l?.email_account_id) continue;
+    const arr = campaignAccountIdsMap.get(l.campaign_id) || [];
+    arr.push(l.email_account_id);
+    campaignAccountIdsMap.set(l.campaign_id, arr);
   }
 
   return (
@@ -92,22 +130,35 @@ export default async function FollowupOverviewPage({
             {userCampaigns.map((c: any) => {
               const stepCount = stepCountMap.get(c.id) || 0;
               const hasSteps = stepCount > 0;
+              const linkedIds = campaignAccountIdsMap.get(c.id) || [];
+              const fallbackIds: string[] = Array.isArray(c.source_ref?.sender_account_ids)
+                ? c.source_ref.sender_account_ids
+                : [];
+              const effectiveIds = linkedIds.length > 0 ? linkedIds : fallbackIds;
+              const campaignMailboxes = effectiveIds.map((id) => accountsById.get(id)).filter(Boolean);
+              const blockStatus = getCampaignFollowUpBlockStatus(campaignMailboxes, stepCount);
 
               return (
                 <div
                   key={c.id}
                   className="py-3.5 first:pt-0 last:pb-0 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3"
                 >
-                  <div>
+                  <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-medium text-sm text-fg">
                         {`${c.name} Sequence`}
                       </span>
                       {hasSteps ? (
                         <>
-                          <Badge variant="success" size="sm" dot>
-                            active
-                          </Badge>
+                          {blockStatus.blocked ? (
+                            <Badge variant="danger" size="sm" dot>
+                              Follow-ups Blocked
+                            </Badge>
+                          ) : (
+                            <Badge variant="success" size="sm" dot>
+                              active
+                            </Badge>
+                          )}
                           <Badge variant="neutral" size="sm">
                             {stepCount} {stepCount === 1 ? "Step" : "Steps"}
                           </Badge>
@@ -124,6 +175,14 @@ export default async function FollowupOverviewPage({
                     <div className="text-xs text-muted mt-1">
                       Campaign: <strong className="text-fg">{c.name}</strong> • Status: {c.status}
                     </div>
+                    {blockStatus.blocked && blockStatus.errorMessage && (
+                      <div className="mt-1.5 text-xs text-red-600 dark:text-red-400">
+                        {blockStatus.errorMessage}{" "}
+                        <Link href="/app/email-accounts" className="underline font-medium">
+                          Fix in Email Accounts
+                        </Link>
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2">

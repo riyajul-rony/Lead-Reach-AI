@@ -39,22 +39,27 @@ describe("CRIT-03: Reply Detection & Threading Guarantees", () => {
       expect(result.reason).toBe("Reconnect with App Password");
     });
 
-    it("accepts accounts configured with App Password + IMAP host & password", () => {
+    it("accepts accounts whose last IMAP reply-detection check succeeded (imap_check_status = 'ok')", () => {
       const account = {
         provider: "smtp",
         imap_host: "imap.gmail.com",
         imap_password_enc: "encrypted_app_pass",
+        imap_check_status: "ok",
       };
 
       const result = accountHasWorkingReplyDetection(account);
       expect(result.capable).toBe(true);
     });
 
-    it("accepts SMTP accounts that delegate to a designated reply inbox", () => {
+    it("accepts SMTP accounts that delegate to a designated reply inbox whose IMAP check succeeded", () => {
       const account = {
         provider: "smtp",
         smtp_host: "smtp.custom.com",
         reply_inbox_account_id: "linked-inbox-uuid",
+        reply_inbox: {
+          status: "active",
+          imap_check_status: "ok",
+        },
       };
 
       const result = accountHasWorkingReplyDetection(account);

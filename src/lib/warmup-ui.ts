@@ -109,19 +109,21 @@ export function getReplyCapabilityInfo(acc: WarmupUiAccountLike): {
 
   const effectiveCheckStatus =
     acc.imap_check_status ?? acc.reply_inbox?.imap_check_status ?? null;
+  const rawCheckError =
+    acc.imap_check_error || acc.reply_inbox?.imap_check_error || null;
   const effectiveError =
-    acc.imap_check_error ||
-    acc.reply_inbox?.imap_check_error ||
+    rawCheckError ||
     acc.last_error ||
-    reason ||
+    (effectiveCheckStatus === "error" ? reason : null) ||
     null;
 
   const isImapErr = Boolean(
-    effectiveError &&
-      (/^imap\b|imap.*(failed|authorization|authentication|error|poll|rejected|timeout)|authentication failed|account status/i.test(
-        effectiveError
-      ) ||
-        effectiveCheckStatus === "error")
+    effectiveCheckStatus === "error" ||
+      rawCheckError ||
+      (acc.last_error &&
+        /^imap\b|imap.*(failed|authorization|authentication|error|poll|rejected|timeout)|authentication failed|account status/i.test(
+          acc.last_error
+        ))
   );
 
   if (effectiveCheckStatus === "error" || (acc.status && acc.status !== "active") || isImapErr) {

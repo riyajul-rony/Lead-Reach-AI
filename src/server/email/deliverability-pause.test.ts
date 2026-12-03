@@ -332,9 +332,18 @@ describe("Task 8 — Auto-Pause on Bad Signals (Hard Bounces & SMTP Auth Failure
         status: "running",
       },
     });
-    await saveCampaignSequence(userId, camp.id, "Follow-up Sequence", [
-      { step_no: 1, delay_days: 2, mode: "custom", subject_template: "Re: Hey", body_template: "Followup" },
-    ]);
+    await db.campaign_steps.createMany({
+      data: [
+        {
+          campaign_id: camp.id,
+          step_no: 1,
+          delay_days: 2,
+          mode: "custom",
+          subject_template: "Re: Hey",
+          body_template: "Followup",
+        },
+      ],
+    });
 
     const fuRec = await db.campaign_recipients.create({
       data: {

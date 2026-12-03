@@ -239,12 +239,204 @@ export async function recordEmailAccountImapCheck(
   return sanitizeAccount(updated);
 }
 
+export interface FollowUpCapabilityResult {
+  allowed: boolean;
+  reason?: string;
+  errorMessage?: string;
+}
+
+export interface CampaignFollowUpBlockStatus {
+  blocked: boolean;
+  reason: string | null;
+  errorMessage: string | null;
+  blockedAccounts: Array<{ id: string; from_email: string; reason: string }>;
+}
+
+/**
+ * Single shared user-facing error message when follow-ups are blocked due to
+ * missing or failing IMAP reply detection.
+ */
+export function formatFollowUpReplyDetectionError(
+  accountEmail?: string | null,
+  reason?: string | null
+): string {
+  const mailboxLabel = accountEmail ? `sender account (${accountEmail})` : "sender account";
+  const detail = (reason || "IMAP reply-detection check has not succeeded yet.").trim();
+  return `Cannot use follow-up steps: ${mailboxLabel} does not support reply detection (${detail}). Fix the IMAP connection in Email Accounts and run Test to enable follow-ups and stop-on-reply.`;
+}
+
+/**
+ * Shared server-side guard determining whether a mailbox can safely run follow-up steps.
+ * After Prompt 01 every mailbox uses IMAP; follow-ups are allowed ONLY if the mailbox's
+ * last IMAP reply-detection check succeeded (`imap_check_status === "ok"`).
+ */
+export function canUseFollowUps(
+  mailbox:
+    | {
+        id?: string;
+        from_email?: string | null;
+        provider?: string | null;
+        status?: string | null;
+        last_error?: string | null;
+        imap_check_status?: string | null;
+        imap_check_error?: string | null;
+        reply_inbox?: {
+          provider?: string | null;
+          status?: string | null;
+          last_error?: string | null;
+          imap_check_status?: string | null;
+          imap_check_error?: string | null;
+        } | null;
+      }
+    | null
+    | undefined
+): FollowUpCapabilityResult {
+  if (!mailbox) {
+    const reason = "No sender mailbox assigned.";
+    return {
+      allowed: false,
+      reason,
+      errorMessage: formatFollowUpReplyDetectionError(null, reason),
+    };
+  }
+
+  if (isLegacyOAuthMailbox(mailbox)) {
+    const reason = "Reconnect with App Password";
+    return {
+      allowed: false,
+      reason,
+      errorMessage: formatFollowUpReplyDetectionError(mailbox.from_email, reason),
+    };
+  }
+
+  if (mailbox.status && mailbox.status !== "active") {
+    const reason = `Account status is '${mailbox.status}'. Reply polling is paused until credentials are fixed.`;
+    return {
+      allowed: false,
+      reason,
+      errorMessage: formatFollowUpReplyDetectionError(mailbox.from_email, reason),
+    };
+  }
+
+  const effectiveTarget =
+    mailbox.reply_inbox && mailbox.imap_check_status !== "ok"
+      ? mailbox.reply_inbox
+      : mailbox;
+
+  if (effectiveTarget.status && effectiveTarget.status !== "active") {
+    const reason = `Reply inbox status is '${effectiveTarget.status}'.`;
+    return {
+      allowed: false,
+      reason,
+      errorMessage: formatFollowUpReplyDetectionError(mailbox.from_email, reason),
+    };
+  }
+
+  if (effectiveTarget.imap_check_status === "error") {
+    const reason =
+      effectiveTarget.imap_check_error ||
+      effectiveTarget.last_error ||
+      "IMAP reply-detection check failed.";
+    return {
+      allowed: false,
+      reason,
+      errorMessage: formatFollowUpReplyDetectionError(mailbox.from_email, reason),
+    };
+  }
+
+  if (isImapErrorMessage(effectiveTarget.last_error)) {
+    const reason = effectiveTarget.last_error || "IMAP connection error detected.";
+    return {
+      allowed: false,
+      reason,
+      errorMessage: formatFollowUpReplyDetectionError(mailbox.from_email, reason),
+    };
+  }
+
+  if (effectiveTarget.imap_check_status !== "ok") {
+    const reason =
+      effectiveTarget.imap_check_error || "IMAP reply-detection check has not succeeded yet.";
+    return {
+      allowed: false,
+      reason,
+      errorMessage: formatFollowUpReplyDetectionError(mailbox.from_email, reason),
+    };
+  }
+
+  return { allowed: true };
+}
+
+/**
+ * Computes whether a campaign's follow-up steps are blocked based on its sender mailboxes'
+ * IMAP reply-detection check status (never deletes saved steps; clears automatically when fixed).
+ */
+export function getCampaignFollowUpBlockStatus(
+  mailboxes: Array<{
+    id?: string;
+    from_email?: string | null;
+    provider?: string | null;
+    status?: string | null;
+    last_error?: string | null;
+    imap_check_status?: string | null;
+    imap_check_error?: string | null;
+    reply_inbox?: any;
+  }>,
+  stepsCount: number
+): CampaignFollowUpBlockStatus {
+  if (stepsCount <= 0) {
+    return {
+      blocked: false,
+      reason: null,
+      errorMessage: null,
+      blockedAccounts: [],
+    };
+  }
+
+  if (!mailboxes || mailboxes.length === 0) {
+    const reason = "No sender mailbox assigned.";
+    return {
+      blocked: true,
+      reason,
+      errorMessage: formatFollowUpReplyDetectionError(null, reason),
+      blockedAccounts: [],
+    };
+  }
+
+  const blockedAccounts: Array<{ id: string; from_email: string; reason: string }> = [];
+  let firstErrorMessage: string | null = null;
+  let firstReason: string | null = null;
+
+  for (const mailbox of mailboxes) {
+    const check = canUseFollowUps(mailbox);
+    if (!check.allowed) {
+      const r = check.reason || "IMAP reply-detection check failed.";
+      blockedAccounts.push({
+        id: mailbox.id || "",
+        from_email: mailbox.from_email || "unknown",
+        reason: r,
+      });
+      if (!firstErrorMessage) {
+        firstErrorMessage = check.errorMessage || formatFollowUpReplyDetectionError(mailbox.from_email, r);
+        firstReason = r;
+      }
+    }
+  }
+
+  return {
+    blocked: blockedAccounts.length > 0,
+    reason: firstReason,
+    errorMessage: firstErrorMessage,
+    blockedAccounts,
+  };
+}
+
 /**
  * Validates whether an email account has operational reply detection.
- * Required for follow-up sequence execution and stop-on-reply guarantee.
+ * Delegates to the shared `canUseFollowUps` check so all layers enforce the same rule.
  */
 export function accountHasWorkingReplyDetection(account: {
   provider: string;
+  from_email?: string | null;
   imap_host?: string | null;
   imap_password_enc?: string | null;
   has_imap_password?: boolean;
@@ -256,55 +448,14 @@ export function accountHasWorkingReplyDetection(account: {
   imap_check_status?: string | null;
   imap_check_error?: string | null;
 }): { capable: boolean; reason?: string } {
-  if (isLegacyOAuthMailbox(account)) {
+  const check = canUseFollowUps(account);
+  if (!check.allowed) {
     return {
       capable: false,
-      reason: "Reconnect with App Password",
+      reason: check.reason,
     };
   }
-
-  // If account credentials or connection have actively failed (e.g., status is needs_attention or inactive)
-  if (account.status && account.status !== "active") {
-    return {
-      capable: false,
-      reason: `Account status is '${account.status}'. Reply polling is paused until credentials are fixed.`,
-    };
-  }
-
-  // Explicit IMAP check failure stored on the mailbox
-  if (account.imap_check_status === "error") {
-    return {
-      capable: false,
-      reason:
-        account.imap_check_error ||
-        account.last_error ||
-        "IMAP connection error detected. Reply polling is paused until credentials are fixed.",
-    };
-  }
-
-  // If account has a recent IMAP authorization/polling error even before status transitioned
-  if (isImapErrorMessage(account.last_error)) {
-    return {
-      capable: false,
-      reason: account.last_error || "IMAP connection error detected. Reply polling is paused until credentials are fixed.",
-    };
-  }
-
-  // If account delegates replies to a designated reply inbox
-  if (account.reply_inbox_account_id || account.reply_inbox) {
-    return { capable: true };
-  }
-
-  // If account has direct IMAP configured with host & password
-  const hasPass = Boolean(account.imap_password_enc || account.has_imap_password);
-  if (account.imap_host && (hasPass || account.provider === "smtp")) {
-    return { capable: true };
-  }
-
-  return {
-    capable: false,
-    reason: "For follow-ups and stop-on-reply, connect with App Password + IMAP",
-  };
+  return { capable: true };
 }
 
 /**
@@ -1016,7 +1167,7 @@ export function sanitizeAccount(acc: any) {
     oauth_refresh_token_enc,
     ...rest
   } = acc;
-  const replyCheck = accountHasWorkingReplyDetection(acc);
+  const followUpCheck = canUseFollowUps(acc);
   const needsReconnect = isLegacyOAuthMailbox(acc);
   return {
     ...rest,
@@ -1030,7 +1181,8 @@ export function sanitizeAccount(acc: any) {
     has_imap_password: Boolean(imap_password_enc),
     has_oauth_token: Boolean(oauth_access_token_enc || oauth_refresh_token_enc),
     needs_app_password_reconnect: needsReconnect,
-    has_reply_detection: replyCheck.capable,
-    reply_detection_reason: replyCheck.reason,
+    has_reply_detection: followUpCheck.allowed,
+    reply_detection_reason: followUpCheck.reason,
+    followup_blocked_error: followUpCheck.errorMessage,
   };
 }

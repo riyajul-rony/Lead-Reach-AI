@@ -529,6 +529,7 @@ describe("Phase 6: Cold Email Outreach & Followup Sequence Automation", () => {
         smtp_password: "password123",
         imap_host: "imap.company.com",
         imap_port: 993,
+        imap_check_result: { ok: true, checkedAt: new Date() },
       });
 
       const camp = await db.outreach_campaigns.create({
@@ -539,6 +540,7 @@ describe("Phase 6: Cold Email Outreach & Followup Sequence Automation", () => {
           status: "running",
           subject_template: "Original Proposal for {{company_name}}",
           body_template: "Initial email",
+          source_ref: { sender_account_ids: [senderAcc.id] },
         },
       });
 
@@ -617,11 +619,25 @@ describe("Phase 6: Cold Email Outreach & Followup Sequence Automation", () => {
     it("STOPS immediately and will never send followup when recipient has replied", async () => {
       mockSession.mockResolvedValue(tenant1);
 
+      const stopSender = await createEmailAccount(tenant1.user.id, {
+        label: "Stop Sender",
+        from_name: "Followup Bot",
+        from_email: `stop-sender-${Date.now()}@company.com`,
+        smtp_host: "smtp.company.com",
+        smtp_port: 587,
+        smtp_username: "followup@company.com",
+        smtp_password: "password123",
+        imap_host: "imap.company.com",
+        imap_port: 993,
+        imap_check_result: { ok: true, checkedAt: new Date() },
+      });
+
       const camp = await db.outreach_campaigns.create({
         data: {
           user_id: tenant1.user.id,
           name: "Stop on Reply Campaign",
           status: "running",
+          source_ref: { sender_account_ids: [stopSender.id] },
         },
       });
 

@@ -41,6 +41,8 @@ export interface CampaignSummary {
   failedCount: number;
   openedCount: number;
   waitingSummary?: string | null;
+  followupBlocked?: boolean;
+  followupBlockedReason?: string | null;
   created_at?: string;
   launched_at?: string;
 }
@@ -511,7 +513,22 @@ export function OutreachDashboard({
                               Mailbox needs reconnect
                             </Badge>
                           )}
+                          {c.followupBlocked && (
+                            <span title={c.followupBlockedReason || undefined}>
+                              <Badge variant="danger" size="sm">
+                                Follow-ups Blocked
+                              </Badge>
+                            </span>
+                          )}
                         </div>
+                        {c.followupBlocked && c.followupBlockedReason && (
+                          <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                            {c.followupBlockedReason}{" "}
+                            <Link href="/app/email-accounts" className="underline font-medium">
+                              Fix in Email Accounts
+                            </Link>
+                          </div>
+                        )}
 
                         {/* Progress Bar & Counts */}
                         <div className="space-y-1 max-w-md">

@@ -4,7 +4,11 @@ import { db } from "@/server/db";
 import { logger } from "@/server/logger";
 import { decrypt } from "@/server/crypto";
 import { queueEmailSend } from "@/server/queues";
-import { accountHasWorkingReplyDetection, getEffectiveAccountDailyLimit } from "@/server/email/account-service";
+import {
+  canUseFollowUps,
+  formatFollowUpReplyDetectionError,
+  getEffectiveAccountDailyLimit,
+} from "@/server/email/account-service";
 import { renderEmailTemplate, resolveSpintax } from "@/server/email/template-renderer";
 import { getUserApiKey } from "@/server/api-keys/service";
 import { generateOutreachEmail } from "@/server/ai/outreach-generator";
@@ -46,6 +50,7 @@ import {
   getUnverifiedUserIdsSet,
   incrementSkipReason,
   loadCampaignCandidateAccounts,
+  loadExplicitCampaignSenderAccounts,
   resolveRecipientAccountDiagnostic,
   type AccountEvaluationCache,
   type DispatchSkipReason,
@@ -126,11 +131,27 @@ export async function saveCampaignSequence(
 
   const campaign = await db.outreach_campaigns.findFirst({
     where: { id: campaignId, user_id: userId },
-    select: { id: true, name: true } satisfies Prisma.outreach_campaignsSelect,
+    select: { id: true, name: true, user_id: true, source_ref: true } satisfies Prisma.outreach_campaignsSelect,
   });
 
   if (!campaign) {
     throw new Error("Campaign not found");
+  }
+
+  // Enforce shared server-side reply-detection guard when saving follow-up steps
+  if (steps.length > 0) {
+    const senderAccounts = await loadExplicitCampaignSenderAccounts(campaign);
+    if (senderAccounts.length === 0) {
+      throw new Error(
+        formatFollowUpReplyDetectionError(null, "No sender mailbox assigned to this campaign.")
+      );
+    }
+    for (const acc of senderAccounts) {
+      const check = canUseFollowUps(acc);
+      if (!check.allowed) {
+        throw new Error(check.errorMessage);
+      }
+    }
   }
 
   // Ensure steps have valid step_no and delay_days
@@ -413,16 +434,29 @@ export async function sendSingleRecipientFollowup(
     return { skipped: true, reason: "Assigned sender account is not active" };
   }
 
-  // Pre-dispatch Reply Detection Guard: Do not send follow-ups if account cannot detect replies
-  const replyCheck = accountHasWorkingReplyDetection(account);
-  if (!replyCheck.capable) {
+  let accountWithReplyInbox: any = account;
+  if (account.reply_inbox_account_id && !account.reply_inbox) {
+    try {
+      const replyInbox = await db.email_accounts.findFirst({
+        where: { id: account.reply_inbox_account_id, user_id: account.user_id },
+      });
+      if (replyInbox) {
+        accountWithReplyInbox = { ...account, reply_inbox: replyInbox };
+      }
+    } catch {}
+  }
+
+  // Pre-dispatch Reply Detection Guard: Do not send follow-ups if mailbox's last IMAP check did not succeed
+  const followUpCheck = canUseFollowUps(accountWithReplyInbox);
+  if (!followUpCheck.allowed) {
     logger.warn(
-      { recipientId: recipient.id, accountId: account.id, email: account.from_email },
-      "Skipping follow-up dispatch: account does not have working reply detection"
+      { recipientId: recipient.id, accountId: account.id, email: account.from_email, reason: followUpCheck.reason },
+      "Skipping follow-up dispatch: mailbox failed canUseFollowUps check"
     );
     return {
       skipped: true,
-      reason: "Sender account does not support reply detection. Follow-ups disabled.",
+      followupBlocked: true,
+      reason: followUpCheck.errorMessage,
     };
   }
 
@@ -827,13 +861,13 @@ export async function dispatchDueFollowups(
       const maxStepNo = steps[steps.length - 1].step_no;
 
       // Stale catch-up protection: Mark overdue follow-ups older than stale threshold as needs_review
-      // (Pause legacy gmail_api mailboxes cleanly without marking their scheduled follow-ups as needs_review)
+      // (Exclude blocked/unverified mailboxes cleanly without deleting steps or marking recipients needs_review)
       const staleHours = Number(process.env.STALE_THRESHOLD_HOURS) || 24;
       const staleCutoff = new Date(now.getTime() - staleHours * 60 * 60 * 1000);
       try {
         const campaignCandidateAccounts = await loadCampaignCandidateAccounts(campaign);
-        const legacyOAuthAccountIds = campaignCandidateAccounts
-          .filter((a: any) => a.provider === "gmail_api")
+        const blockedReplyAccountIds = campaignCandidateAccounts
+          .filter((a: any) => !canUseFollowUps(a).allowed)
           .map((a: any) => a.id);
 
         const staleWhere: any = {
@@ -841,8 +875,8 @@ export async function dispatchDueFollowups(
           status: "sent",
           next_followup_at: { not: null, lt: staleCutoff },
         };
-        if (legacyOAuthAccountIds.length > 0) {
-          staleWhere.assigned_account_id = { notIn: legacyOAuthAccountIds };
+        if (blockedReplyAccountIds.length > 0) {
+          staleWhere.assigned_account_id = { notIn: blockedReplyAccountIds };
         }
 
         const staleRecipients = await db.campaign_recipients.updateMany({

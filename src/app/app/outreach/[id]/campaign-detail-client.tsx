@@ -52,6 +52,12 @@ export interface CampaignDetail {
     reasonCode?: string;
     nextResumeLabel?: string;
   } | null;
+  followUpBlockStatus?: {
+    blocked: boolean;
+    reason: string | null;
+    errorMessage: string | null;
+    blockedAccounts?: Array<{ id: string; from_email: string; reason: string }>;
+  } | null;
 }
 
 export function CampaignDetailClient({
@@ -94,6 +100,7 @@ export function CampaignDetailClient({
 
   const handleStatusChange = async (newStatus: string) => {
     setActionLoading(true);
+    setRetryNotice(null);
     try {
       const res = await fetch(`/api/v1/outreach/campaigns/${campaignId}`, {
         method: "PATCH",
@@ -102,6 +109,9 @@ export function CampaignDetailClient({
       });
       if (res.ok) {
         await fetchCampaign();
+      } else {
+        const json = await res.json().catch(() => ({}));
+        setRetryNotice(json.error || "Failed to update campaign status.");
       }
     } finally {
       setActionLoading(false);
@@ -184,6 +194,11 @@ export function CampaignDetailClient({
             <Badge variant="neutral" size="sm" className="font-mono text-[10px] uppercase">
               {campaign.mode === "ai" ? "AI Powered" : "Template"}
             </Badge>
+            {data.followUpBlockStatus?.blocked && (
+              <Badge variant="danger" size="sm" dot>
+                Follow-ups Blocked
+              </Badge>
+            )}
           </div>
         </div>
 
@@ -246,6 +261,30 @@ export function CampaignDetailClient({
         <div className="px-3.5 py-2.5 text-xs rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300 flex items-center gap-2">
           <Clock size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
           <span className="font-medium">{data.waitingStatus.waitingSummary}</span>
+        </div>
+      )}
+
+      {data.followUpBlockStatus?.blocked && (
+        <div
+          role="alert"
+          className="px-4 py-3 text-xs rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300 space-y-1.5"
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap font-semibold">
+            <span className="flex items-center gap-2">
+              <AlertTriangle size={14} className="shrink-0 text-rose-500" />
+              Follow-up Steps Blocked (Saved Steps Preserved)
+            </span>
+            <Link href="/app/email-accounts" className="underline">
+              Fix in Email Accounts →
+            </Link>
+          </div>
+          <p className="leading-relaxed">
+            {data.followUpBlockStatus.errorMessage ||
+              "Cannot use follow-up steps because sender account does not support reply detection. Fix the IMAP connection in Email Accounts and run Test to enable follow-ups and stop-on-reply."}
+          </p>
+          <p className="text-[11px] opacity-90">
+            Initial emails continue sending normally, saved follow-up steps are not deleted, and follow-ups will resume automatically once the mailbox IMAP check succeeds.
+          </p>
         </div>
       )}
 

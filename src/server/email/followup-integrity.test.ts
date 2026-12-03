@@ -57,6 +57,7 @@ describe("Phase 6c Item 1: Follow-up Canonical Storage & Starvation Fix", () => 
       smtp_password: "secret",
       imap_host: "imap.agency.io",
       imap_port: 993,
+      imap_check_result: { ok: true, checkedAt: new Date() },
     });
 
     const created = await createOutreachCampaign(userId, {
@@ -85,8 +86,28 @@ describe("Phase 6c Item 1: Follow-up Canonical Storage & Starvation Fix", () => 
 
   it("upserts campaign_steps by (campaign_id, step_no), preserves step 1 and referenced steps, and deletes unreferenced excess steps", async () => {
     const userId = uid("user-upsert");
+    const acc = await createEmailAccount(userId, {
+      label: "Upsert Sender",
+      from_name: "Sam",
+      from_email: `${userId}@agency.io`,
+      smtp_host: "smtp.agency.io",
+      smtp_port: 587,
+      smtp_username: `${userId}@agency.io`,
+      smtp_password: "secret",
+      imap_host: "imap.agency.io",
+      imap_port: 993,
+      imap_check_result: { ok: true, checkedAt: new Date() },
+    });
     const camp = await db.outreach_campaigns.create({
-      data: { id: uid("camp-upsert"), user_id: userId, name: "Upsert Camp", mode: "custom", status: "draft", timezone: "UTC" },
+      data: {
+        id: uid("camp-upsert"),
+        user_id: userId,
+        name: "Upsert Camp",
+        mode: "custom",
+        status: "draft",
+        timezone: "UTC",
+        source_ref: { sender_account_ids: [acc.id] },
+      },
     });
 
     await saveCampaignSequence(userId, camp.id, "Seq", [
@@ -155,6 +176,7 @@ describe("Phase 6c Item 1: Follow-up Canonical Storage & Starvation Fix", () => 
       smtp_password: "secret",
       imap_host: "imap.agency.io",
       imap_port: 993,
+      imap_check_result: { ok: true, checkedAt: new Date() },
     });
     const camp = await db.outreach_campaigns.create({
       data: {
@@ -166,6 +188,7 @@ describe("Phase 6c Item 1: Follow-up Canonical Storage & Starvation Fix", () => 
         timezone: "UTC",
         send_window: { startHour: 0, endHour: 24 },
         days_of_week: [1, 2, 3, 4, 5, 6, 7],
+        source_ref: { sender_account_ids: [acc.id] },
       },
     });
     await saveCampaignSequence(userId, camp.id, "Seq", [
@@ -238,9 +261,18 @@ describe("Phase 6c Item 1: Follow-up Canonical Storage & Starvation Fix", () => 
         timezone: "UTC",
       },
     });
-    await saveCampaignSequence(userId, camp.id, "Seq", [
-      { step_no: 1, delay_days: 3, mode: "custom", subject_template: "Re: Hi", body_template: "Bump" },
-    ]);
+    await db.campaign_steps.createMany({
+      data: [
+        {
+          campaign_id: camp.id,
+          step_no: 1,
+          delay_days: 3,
+          mode: "custom",
+          subject_template: "Re: Hi",
+          body_template: "Bump",
+        },
+      ],
+    });
 
     // Ensure outreach_campaign_accounts returns the linked account if queried
     const origFindMany = db.outreach_campaign_accounts.findMany;

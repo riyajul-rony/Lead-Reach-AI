@@ -156,7 +156,8 @@ describe("Email Accounts Duplicate Handling & OAuth Upgrade", () => {
     expect(json.data.imap_host).toBe("imap.gmail.com");
     expect(json.data.has_smtp_password).toBe(true);
     expect(json.data.has_imap_password).toBe(true);
-    expect(json.data.has_reply_detection).toBe(true);
+    expect(json.data.imap_check_status).toBeNull();
+    expect(json.data.has_reply_detection).toBe(false);
     expect(json.data.warmup_enabled).toBe(true);
   });
 });

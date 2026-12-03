@@ -2,7 +2,11 @@ import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { db } from "@/server/db";
 import { requireUser } from "@/server/auth/guards";
-import { computeCampaignWaitingSummary } from "@/server/email/dispatch-diagnostics";
+import { getCampaignFollowUpBlockStatus } from "@/server/email/account-service";
+import {
+  computeCampaignWaitingSummary,
+  loadExplicitCampaignSenderAccounts,
+} from "@/server/email/dispatch-diagnostics";
 import { CampaignDetailClient, CampaignDetail } from "./campaign-detail-client";
 
 export const metadata = {
@@ -34,7 +38,7 @@ export default async function OutreachCampaignDetailPage({
     );
   }
 
-  const [recipientsRaw, accountsRaw, stepsRaw] = await Promise.all([
+  const [recipientsRaw, accountsRaw, campaignAccountsRaw, stepsRaw] = await Promise.all([
     db.campaign_recipients.findMany({
       where: { campaign_id: id, user_id: user.id },
       take: 150,
@@ -49,6 +53,7 @@ export default async function OutreachCampaignDetailPage({
         status: true,
       },
     }),
+    loadExplicitCampaignSenderAccounts(campaign),
     db.campaign_steps?.findMany
       ? db.campaign_steps.findMany({
           where: { campaign_id: id },
@@ -56,6 +61,11 @@ export default async function OutreachCampaignDetailPage({
         })
       : Promise.resolve([]),
   ]);
+
+  const followUpBlockStatus = getCampaignFollowUpBlockStatus(
+    campaignAccountsRaw,
+    (stepsRaw || []).length
+  );
 
   const total = recipientsRaw.length;
   const sent = recipientsRaw.filter((r: any) => r.status === "sent" || r.status === "replied").length;
@@ -101,6 +111,7 @@ export default async function OutreachCampaignDetailPage({
     recipients: recipientsRaw,
     steps: stepsRaw || [],
     waitingStatus,
+    followUpBlockStatus,
   };
 
   return (

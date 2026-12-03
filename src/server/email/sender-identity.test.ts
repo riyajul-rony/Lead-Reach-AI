@@ -115,6 +115,7 @@ describe("Phase 6 Task 3: From Name (senderName) & {{sender_first_name}}", () =>
       smtp_password: "app-password",
       imap_host: "imap.gmail.com",
       imap_port: 993,
+      imap_check_result: { ok: true, checkedAt: new Date() },
     });
 
     const camp = await createOutreachCampaign(userId, {
