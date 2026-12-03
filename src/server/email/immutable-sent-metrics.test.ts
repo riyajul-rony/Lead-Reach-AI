@@ -215,10 +215,6 @@ describe("Immutable Sent/Dispatched/Delivered Metrics & Migration", () => {
     // 6. Follow-up step + reply + bounce keep separate metrics and accurate denominators
     const now = new Date(Date.now() + 3 * 86400_000);
     for (const r of [recipients[1], recipients[2]]) {
-      await db.campaign_recipients.update({
-        where: { id: r.id },
-        data: { current_step: 0 },
-      });
       await db.email_accounts.update({
         where: { id: mailbox.id },
         data: { next_allowed_at: null },

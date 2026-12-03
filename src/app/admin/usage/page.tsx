@@ -66,7 +66,7 @@ async function getRealUsageTimeline(selectedPeriod: string, now: Date): Promise<
       db.$queryRaw<Array<{ day: Date; count: bigint | number }>>`
         SELECT DATE_TRUNC('day', COALESCE(sent_at, created_at) AT TIME ZONE 'UTC') AS day, COUNT(*)::bigint AS count
         FROM email_messages
-        WHERE direction::text = 'outbound'
+        WHERE direction::text = 'out'
           AND status::text = 'sent'
           AND COALESCE(sent_at, created_at) >= ${startDayUtc}
           AND COALESCE(sent_at, created_at) <= ${endDayUtc}
