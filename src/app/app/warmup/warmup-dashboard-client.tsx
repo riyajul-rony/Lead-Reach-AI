@@ -35,6 +35,12 @@ export interface WarmupAccountItem {
   reply_inbox_account_id?: string | null;
   has_imap_password?: boolean;
   has_reply_detection?: boolean;
+  reply_detection_reason?: string | null;
+  last_polled_at?: string | null;
+  last_error?: string | null;
+  imap_check_status?: string | null;
+  imap_checked_at?: string | null;
+  imap_check_error?: string | null;
   warmup_enabled?: boolean;
   warmup_day?: number;
   warmup_start_limit?: number;
@@ -141,9 +147,7 @@ export function WarmupDashboardClient({
     await Promise.all([refreshAccounts(), refreshLogs(logsData.page || 1)]);
   }, [refreshAccounts, refreshLogs, logsData.page]);
 
-  const isAccountImapReady = (acc: WarmupAccountItem) =>
-    acc.has_reply_detection ??
-    Boolean((acc.imap_host && acc.has_imap_password) || acc.reply_inbox_account_id);
+  const isAccountImapReady = (acc: WarmupAccountItem) => getReplyCapabilityInfo(acc).capable;
 
   const activeWarmupAccounts = accounts.filter(
     (a) => a.status === "active" && Boolean(a.warmup_enabled)
@@ -492,7 +496,7 @@ export function WarmupDashboardClient({
                           const replyCap = getReplyCapabilityInfo(acc);
                           return (
                             <span className="inline-flex items-center gap-1">
-                              <Badge variant={replyCap.capable ? "success" : "warning"} size="sm">
+                              <Badge variant={replyCap.variant} size="sm">
                                 <span className="inline-flex items-center gap-1">
                                   {replyCap.capable ? (
                                     <ShieldCheck size={11} />

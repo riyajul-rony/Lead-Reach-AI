@@ -5,6 +5,7 @@ import { Plus } from "lucide-react";
 import { requireUser } from "@/server/auth/guards";
 import { db } from "@/server/db";
 import { listCampaigns } from "@/server/email/campaign-service";
+import { computeOutreachPollerStatus } from "@/server/email/account-service";
 import { getTrialStatus } from "@/server/billing/trial";
 import { PageHeader } from "@/components/ui/page-header";
 import { Button } from "@/components/ui/button";
@@ -41,9 +42,18 @@ export default async function OutreachOverviewPage({
 
   const user = await requireUser();
 
-  const [rawCampaigns, accountsCount, repliesRaw, totalRepliesCount, trialStatus] = await Promise.all([
+  const [rawCampaigns, userAccounts, repliesRaw, totalRepliesCount, trialStatus] = await Promise.all([
     listCampaigns(user.id),
-    db.email_accounts.count({ where: { user_id: user.id } }),
+    db.email_accounts.findMany({
+      where: { user_id: user.id },
+      take: 200,
+      select: {
+        id: true,
+        status: true,
+        provider: true,
+        last_polled_at: true,
+      },
+    }),
     db.email_messages.findMany({
       where: {
         user_id: user.id,
@@ -82,6 +92,8 @@ export default async function OutreachOverviewPage({
     getTrialStatus(user.id).catch(() => null),
   ]);
   const trialExpired = trialStatus?.status === "expired";
+  const accountsCount = userAccounts.length;
+  const pollerStatus = computeOutreachPollerStatus(userAccounts);
 
   const initialCampaigns: CampaignSummary[] = rawCampaigns.map((c: any) => ({
     id: c.id,
@@ -140,6 +152,7 @@ export default async function OutreachOverviewPage({
         <OutreachDashboard
           initialCampaigns={initialCampaigns}
           initialAccountsCount={accountsCount}
+          pollerStatus={pollerStatus}
           initialReplies={initialReplies}
           totalRepliesCount={totalRepliesCount}
           trialExpired={trialExpired}

@@ -486,6 +486,11 @@ export const localDevStore = {
         status: item.status || "active",
         hourly_limit: item.hourly_limit ?? 25,
         daily_limit: item.daily_limit ?? 150,
+        last_polled_at: item.last_polled_at ?? null,
+        last_error: item.last_error ?? null,
+        imap_check_status: item.imap_check_status ?? null,
+        imap_checked_at: item.imap_checked_at ?? null,
+        imap_check_error: item.imap_check_error ?? null,
         ...item,
       });
     }

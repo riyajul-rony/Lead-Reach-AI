@@ -60,6 +60,13 @@ export interface ReplySummary {
 interface OutreachDashboardProps {
   initialCampaigns: CampaignSummary[];
   initialAccountsCount?: number;
+  pollerStatus?: {
+    connectedInboxesCount: number;
+    activeInboxesCount: number;
+    recentlyPolledCount: number;
+    pollerRunning: boolean;
+    lastPolledAt: string | null;
+  };
   initialReplies?: ReplySummary[];
   totalRepliesCount?: number;
   trialExpired?: boolean;
@@ -68,6 +75,7 @@ interface OutreachDashboardProps {
 export function OutreachDashboard({
   initialCampaigns,
   initialAccountsCount = 0,
+  pollerStatus,
   initialReplies = [],
   totalRepliesCount = 0,
   trialExpired = false,
@@ -606,30 +614,70 @@ export function OutreachDashboard({
       {activeTab === "replies" && (
         <div className="space-y-4">
           {/* Status Header Bar */}
-          <div className="rounded-xl border border-border bg-surface p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <span className="grid h-8 w-8 place-items-center rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-500">
-                <ShieldCheck size={18} />
-              </span>
-              <div>
-                <h3 className="text-xs font-semibold text-fg flex items-center gap-2">
-                  <span>Stop-On-Reply Active</span>
-                  <Badge variant="success" size="sm">
-                    IMAP Poller Running
-                  </Badge>
-                </h3>
-                <p className="text-[11px] text-muted">
-                  Lead Reach AI monitors your connected inboxes. When a prospect replies, scheduled followups are instantly halted.
-                </p>
-              </div>
-            </div>
+          {(() => {
+            const connectedCount = pollerStatus?.connectedInboxesCount ?? initialAccountsCount;
+            const isPollerRunning = Boolean(pollerStatus?.pollerRunning);
+            const lastPolledLabel = pollerStatus?.lastPolledAt
+              ? new Date(pollerStatus.lastPolledAt).toLocaleString()
+              : null;
 
-            <Link href="/app/replies">
-              <Button variant="secondary" size="sm" icon={<ArrowRight size={13} />}>
-                Full Replies Inbox
-              </Button>
-            </Link>
-          </div>
+            return (
+              <div className="rounded-xl border border-border bg-surface p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={`grid h-8 w-8 place-items-center rounded-lg border ${
+                      isPollerRunning
+                        ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-500"
+                        : connectedCount === 0
+                          ? "bg-bgSubtle border-border text-muted"
+                          : "bg-amber-500/10 border-amber-500/20 text-amber-500"
+                    }`}
+                  >
+                    {isPollerRunning ? <ShieldCheck size={18} /> : <AlertTriangle size={18} />}
+                  </span>
+                  <div>
+                    <h3 className="text-xs font-semibold text-fg flex items-center gap-2 flex-wrap">
+                      <span>
+                        {isPollerRunning
+                          ? "Stop-On-Reply Active"
+                          : connectedCount === 0
+                            ? "No Mailboxes Connected"
+                            : "IMAP Poller Idle"}
+                      </span>
+                      {isPollerRunning ? (
+                        <Badge variant="success" size="sm">
+                          Poller running
+                        </Badge>
+                      ) : connectedCount === 0 ? (
+                        <Badge variant="neutral" size="sm">
+                          0 inboxes
+                        </Badge>
+                      ) : (
+                        <Badge variant="warning" size="sm">
+                          Not polled recently
+                        </Badge>
+                      )}
+                    </h3>
+                    <p className="text-[11px] text-muted">
+                      {isPollerRunning
+                        ? `Monitoring ${pollerStatus?.recentlyPolledCount ?? 1} inbox(es)${lastPolledLabel ? ` · Last polled ${lastPolledLabel}` : ""}. When a prospect replies, scheduled follow-ups are halted.`
+                        : connectedCount === 0
+                          ? "Connect an SMTP + IMAP mailbox in Email Accounts to enable reply detection and stop-on-reply."
+                          : lastPolledLabel
+                            ? `No inbox has been polled in the last 15 minutes (last polled ${lastPolledLabel}). Check Email Accounts or the worker service.`
+                            : "No connected inbox has completed an IMAP poll yet. Verify IMAP credentials in Email Accounts."}
+                    </p>
+                  </div>
+                </div>
+
+                <Link href={connectedCount === 0 ? "/app/email-accounts" : "/app/replies"}>
+                  <Button variant="secondary" size="sm" icon={<ArrowRight size={13} />}>
+                    {connectedCount === 0 ? "Connect Inbox" : "Full Replies Inbox"}
+                  </Button>
+                </Link>
+              </div>
+            );
+          })()}
 
           {/* Incoming Messages List */}
           <div className="rounded-xl border border-border bg-surface p-5 space-y-3">

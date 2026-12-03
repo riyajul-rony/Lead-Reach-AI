@@ -620,11 +620,19 @@ async function pollSingleInboxAccount(
           } catch {}
         }
 
+        const pollSucceededAt = options.now ?? new Date();
+        const shouldClearLastError =
+          isImapErrorMessage(account.last_error) ||
+          Boolean(account.imap_check_error && account.last_error === account.imap_check_error);
+
         await db.email_accounts.update({
           where: { id: account.id },
           data: {
-            last_polled_at: new Date(),
-            ...(isImapErrorMessage(account.last_error) ? { last_error: null } : {}),
+            last_polled_at: pollSucceededAt,
+            imap_check_status: "ok",
+            imap_checked_at: pollSucceededAt,
+            imap_check_error: null,
+            ...(shouldClearLastError ? { last_error: null } : {}),
           },
         });
       })(),
@@ -667,6 +675,9 @@ async function pollSingleInboxAccount(
         data: {
           ...(isAuthError ? { status: "needs_attention" } : {}),
           last_error: shortError,
+          imap_check_status: "error",
+          imap_checked_at: options.now,
+          imap_check_error: shortError,
         },
       })
       .catch((dbErr: unknown) => {

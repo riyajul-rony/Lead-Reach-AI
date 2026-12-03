@@ -545,6 +545,9 @@ model email_accounts {
   last_error                 String?
   last_polled_at             DateTime?          @db.Timestamptz
   last_imap_uid              Int?
+  imap_check_status          String?
+  imap_checked_at            DateTime?          @db.Timestamptz
+  imap_check_error           String?
   next_allowed_at            DateTime?          @db.Timestamptz
   account_type               String?
   workspace_tier             String?

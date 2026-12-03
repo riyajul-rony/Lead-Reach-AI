@@ -56,6 +56,12 @@ export interface ImapConfig {
   password?: string;
 }
 
+export interface ImapCheckResultInput {
+  ok: boolean;
+  error?: string | null;
+  checkedAt?: Date;
+}
+
 export interface CreateEmailAccountInput {
   label: string;
   from_name?: string;
@@ -74,6 +80,7 @@ export interface CreateEmailAccountInput {
   imap_security?: string;
   imap_username?: string;
   imap_password?: string;
+  imap_check_result?: ImapCheckResultInput;
   hourly_limit?: number;
   daily_limit?: number;
   gap_seconds?: number;
@@ -123,6 +130,115 @@ export function isLegacyOAuthMailbox(account: { provider?: string | null }): boo
   return account?.provider === "gmail_api";
 }
 
+export const OUTREACH_POLLER_RECENT_WINDOW_MS = 15 * 60 * 1000;
+
+export interface OutreachPollerStatus {
+  connectedInboxesCount: number;
+  activeInboxesCount: number;
+  recentlyPolledCount: number;
+  pollerRunning: boolean;
+  lastPolledAt: string | null;
+}
+
+/**
+ * Computes whether the IMAP reply poller is actively running based on real per-mailbox
+ * `last_polled_at` timestamps (poller runs every 5m; recent threshold = 15m).
+ */
+export function computeOutreachPollerStatus(
+  accounts: Array<{
+    status?: string | null;
+    provider?: string | null;
+    last_polled_at?: Date | string | null;
+  }>,
+  now: Date = new Date()
+): OutreachPollerStatus {
+  const nowMs = now.getTime();
+  let activeInboxesCount = 0;
+  let recentlyPolledCount = 0;
+  let latestPollMs: number | null = null;
+
+  for (const acc of accounts) {
+    if (acc.status === "active" && acc.provider !== "gmail_api") {
+      activeInboxesCount++;
+    }
+    if (acc.last_polled_at) {
+      const ms = new Date(acc.last_polled_at).getTime();
+      if (Number.isFinite(ms)) {
+        if (latestPollMs === null || ms > latestPollMs) {
+          latestPollMs = ms;
+        }
+        const ageMs = nowMs - ms;
+        if (ageMs >= -60_000 && ageMs <= OUTREACH_POLLER_RECENT_WINDOW_MS) {
+          recentlyPolledCount++;
+        }
+      }
+    }
+  }
+
+  return {
+    connectedInboxesCount: accounts.length,
+    activeInboxesCount,
+    recentlyPolledCount,
+    pollerRunning: recentlyPolledCount > 0,
+    lastPolledAt: latestPollMs !== null ? new Date(latestPollMs).toISOString() : null,
+  };
+}
+
+/**
+ * Builds the DB update payload for persisting an IMAP reply-detection check result.
+ */
+export function buildImapCheckUpdate(
+  result: ImapCheckResultInput,
+  existing?: { last_error?: string | null; imap_check_error?: string | null }
+): {
+  imap_check_status: "ok" | "error";
+  imap_checked_at: Date;
+  imap_check_error: string | null;
+  last_error?: string | null;
+} {
+  const checkedAt = result.checkedAt ?? new Date();
+  if (result.ok) {
+    const shouldClearLastError =
+      isImapErrorMessage(existing?.last_error) ||
+      Boolean(existing?.imap_check_error && existing?.last_error === existing.imap_check_error);
+    return {
+      imap_check_status: "ok",
+      imap_checked_at: checkedAt,
+      imap_check_error: null,
+      ...(shouldClearLastError ? { last_error: null } : {}),
+    };
+  }
+  const shortError = (result.error || "IMAP connection failed").trim().slice(0, 240);
+  return {
+    imap_check_status: "error",
+    imap_checked_at: checkedAt,
+    imap_check_error: shortError,
+    last_error: shortError,
+  };
+}
+
+/**
+ * Persists an IMAP reply-detection check result on an existing mailbox.
+ */
+export async function recordEmailAccountImapCheck(
+  userId: string,
+  accountId: string,
+  result: ImapCheckResultInput
+) {
+  const existing = await db.email_accounts.findFirst({
+    where: { id: accountId, user_id: userId },
+  });
+  if (!existing) {
+    throw new Error("Email account not found");
+  }
+  const updateData = buildImapCheckUpdate(result, existing);
+  const updated = await db.email_accounts.update({
+    where: { id: accountId },
+    data: updateData,
+  });
+  return sanitizeAccount(updated);
+}
+
 /**
  * Validates whether an email account has operational reply detection.
  * Required for follow-up sequence execution and stop-on-reply guarantee.
@@ -137,6 +253,8 @@ export function accountHasWorkingReplyDetection(account: {
   reply_inbox?: any;
   status?: string | null;
   last_error?: string | null;
+  imap_check_status?: string | null;
+  imap_check_error?: string | null;
 }): { capable: boolean; reason?: string } {
   if (isLegacyOAuthMailbox(account)) {
     return {
@@ -150,6 +268,17 @@ export function accountHasWorkingReplyDetection(account: {
     return {
       capable: false,
       reason: `Account status is '${account.status}'. Reply polling is paused until credentials are fixed.`,
+    };
+  }
+
+  // Explicit IMAP check failure stored on the mailbox
+  if (account.imap_check_status === "error") {
+    return {
+      capable: false,
+      reason:
+        account.imap_check_error ||
+        account.last_error ||
+        "IMAP connection error detected. Reply polling is paused until credentials are fixed.",
     };
   }
 
@@ -558,6 +687,13 @@ export async function createEmailAccount(userId: string, input: CreateEmailAccou
       dns_dmarc_status: dnsHealth.dmarc,
       dns_checked_at: new Date(),
       status: "active",
+      ...(input.imap_check_result
+        ? buildImapCheckUpdate(input.imap_check_result)
+        : {
+            imap_check_status: null,
+            imap_checked_at: null,
+            imap_check_error: null,
+          }),
     },
   });
 
@@ -739,6 +875,21 @@ export async function updateEmailAccount(
     dataPayload.imap_security = derived.security;
   }
 
+  const imapConfigChanged =
+    updates.imap_host !== undefined ||
+    updates.imap_port !== undefined ||
+    updates.imap_security !== undefined ||
+    updates.imap_username !== undefined ||
+    updates.imap_password !== undefined;
+
+  if (updates.imap_check_result) {
+    Object.assign(dataPayload, buildImapCheckUpdate(updates.imap_check_result, existing));
+  } else if (imapConfigChanged || isReconnectingLegacyOAuth) {
+    dataPayload.imap_check_status = null;
+    dataPayload.imap_checked_at = null;
+    dataPayload.imap_check_error = null;
+  }
+
   const updated = await db.email_accounts.update({
     where: { id: accountId },
     data: dataPayload,
@@ -808,7 +959,15 @@ export async function listEmailAccounts(userId: string) {
       return {
         ...sanitizeAccount(acc),
         reply_inbox: linkedInbox
-          ? { id: linkedInbox.id, label: linkedInbox.label, from_email: linkedInbox.from_email }
+          ? {
+              id: linkedInbox.id,
+              label: linkedInbox.label,
+              from_email: linkedInbox.from_email,
+              imap_check_status: linkedInbox.imap_check_status ?? null,
+              imap_checked_at: linkedInbox.imap_checked_at ?? null,
+              imap_check_error: linkedInbox.imap_check_error ?? null,
+              last_polled_at: linkedInbox.last_polled_at ?? null,
+            }
           : null,
         effective_daily_limit: adaptive.effectiveDailyLimit,
         remainingToday: adaptive.remainingToday,
@@ -861,6 +1020,11 @@ export function sanitizeAccount(acc: any) {
   const needsReconnect = isLegacyOAuthMailbox(acc);
   return {
     ...rest,
+    last_polled_at: rest.last_polled_at ?? null,
+    last_error: rest.last_error ?? null,
+    imap_check_status: rest.imap_check_status ?? null,
+    imap_checked_at: rest.imap_checked_at ?? null,
+    imap_check_error: rest.imap_check_error ?? null,
     senderName: rest.from_name ?? null,
     has_smtp_password: Boolean(smtp_password_enc),
     has_imap_password: Boolean(imap_password_enc),
