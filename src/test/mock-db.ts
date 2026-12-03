@@ -2097,6 +2097,88 @@ class LocalDevMockDb {
     },
   };
 
+  outreach_templates = {
+    findMany: async ({ where, orderBy, skip, take }: any = {}) => {
+      let items = localDevStore.getOutreachTemplates((t) => {
+        if (where?.id && t.id !== where.id) return false;
+        if (where?.user_id && t.user_id !== where.user_id) return false;
+        if (where?.workspace_id && t.workspace_id !== where.workspace_id) return false;
+        if (Array.isArray(where?.OR)) {
+          const matches = where.OR.some((cond: any) => {
+            if (cond.name?.contains) {
+              return String(t.name || "").toLowerCase().includes(String(cond.name.contains).toLowerCase());
+            }
+            if (cond.subject_template?.contains) {
+              return String(t.subject_template || "").toLowerCase().includes(String(cond.subject_template.contains).toLowerCase());
+            }
+            if (cond.category?.contains) {
+              return String(t.category || "").toLowerCase().includes(String(cond.category.contains).toLowerCase());
+            }
+            return false;
+          });
+          if (!matches) return false;
+        }
+        return true;
+      });
+      if (orderBy?.updated_at === "desc" || orderBy?.created_at === "desc") {
+        items = [...items].sort(
+          (a, b) =>
+            new Date(b.updated_at || b.created_at || 0).getTime() -
+            new Date(a.updated_at || a.created_at || 0).getTime()
+        );
+      }
+      if (skip && typeof skip === "number") items = items.slice(skip);
+      if (take && typeof take === "number") items = items.slice(0, take);
+      return items;
+    },
+    findFirst: async ({ where }: any = {}) =>
+      localDevStore.findOutreachTemplate((t) => {
+        if (where?.id && t.id !== where.id) return false;
+        if (where?.user_id && t.user_id !== where.user_id) return false;
+        if (where?.workspace_id && t.workspace_id !== where.workspace_id) return false;
+        return true;
+      }),
+    findUnique: async ({ where }: any = {}) =>
+      localDevStore.findOutreachTemplate((t) => t.id === where?.id),
+    create: async ({ data }: any) => localDevStore.saveOutreachTemplate(data),
+    update: async ({ where, data }: any) => {
+      const existing = localDevStore.findOutreachTemplate((t) => t.id === where?.id);
+      if (!existing) return null;
+      return localDevStore.saveOutreachTemplate({ ...existing, ...data });
+    },
+    delete: async ({ where }: any) => {
+      localDevStore.deleteWhere("outreach_templates", (t) => t.id === where?.id);
+      return { id: where?.id };
+    },
+    deleteMany: async ({ where }: any = {}) =>
+      localDevStore.deleteWhere("outreach_templates", (t) => {
+        if (where?.id && t.id !== where.id) return false;
+        if (where?.user_id && t.user_id !== where.user_id) return false;
+        if (where?.workspace_id && t.workspace_id !== where.workspace_id) return false;
+        return true;
+      }),
+    count: async ({ where }: any = {}) =>
+      localDevStore.getOutreachTemplates((t) => {
+        if (where?.user_id && t.user_id !== where.user_id) return false;
+        if (where?.workspace_id && t.workspace_id !== where.workspace_id) return false;
+        if (Array.isArray(where?.OR)) {
+          return where.OR.some((cond: any) => {
+            if (cond.name?.contains) {
+              return String(t.name || "").toLowerCase().includes(String(cond.name.contains).toLowerCase());
+            }
+            if (cond.subject_template?.contains) {
+              return String(t.subject_template || "").toLowerCase().includes(String(cond.subject_template.contains).toLowerCase());
+            }
+            if (cond.category?.contains) {
+              return String(t.category || "").toLowerCase().includes(String(cond.category.contains).toLowerCase());
+            }
+            return false;
+          });
+        }
+        return true;
+      }).length,
+  };
+
   $queryRaw = async () => [{ 1: 1 }];
   $transaction = async (arg: any) => {
     if (typeof arg === "function") {

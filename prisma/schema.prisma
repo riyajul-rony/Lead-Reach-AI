@@ -303,6 +303,7 @@ model workspaces {
   created_at             DateTime                         @default(now()) @db.Timestamptz
   user                   users                            @relation(fields: [user_id], references: [id], onDelete: Cascade)
   legal_acknowledgements workspace_legal_acknowledgements[]
+  outreach_templates     outreach_templates[]
 
   @@index([user_id])
   @@index([sending_status])
@@ -380,6 +381,7 @@ model users {
   warmup_logs                       warmup_logs[]
   workspace_legal_acknowledgements  workspace_legal_acknowledgements[]
   account_limit_history             account_limit_history[]
+  outreach_templates                outreach_templates[]
 
   @@index([created_at(sort: Desc)])
   @@index([role, status])
@@ -1364,6 +1366,25 @@ model apify_keys {
 
   @@index([status])
   @@index([created_at])
+}
+
+model outreach_templates {
+  id               String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id          String     @db.Uuid
+  workspace_id     String     @db.Uuid
+  name             String
+  category         String?
+  subject_template String
+  body_template    String     @db.Text
+  variants         Json?
+  created_at       DateTime   @default(now()) @db.Timestamptz
+  updated_at       DateTime   @updatedAt @db.Timestamptz
+
+  user             users      @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  workspace        workspaces @relation(fields: [workspace_id], references: [id], onDelete: Cascade)
+
+  @@index([workspace_id, updated_at(sort: Desc)])
+  @@index([user_id])
 }
 
 
