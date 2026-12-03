@@ -325,12 +325,16 @@ export async function executeLeadSearch(
     });
 
     if (uniqueLeads.length === 0) {
+      const emptyStepMsg =
+        source === "meta_ads" && rawLeads.length === 0
+          ? "No relevant ads found"
+          : `Complete: 0 new unique leads found (${duplicateCount} duplicates skipped)`;
       await db.lead_searches.update({
         where: { id: searchId },
         data: {
           status: "completed",
           progress_pct: 100,
-          current_step: `Complete: 0 new unique leads found (${duplicateCount} duplicates skipped)`,
+          current_step: emptyStepMsg,
           finished_at: new Date(),
         },
       });
