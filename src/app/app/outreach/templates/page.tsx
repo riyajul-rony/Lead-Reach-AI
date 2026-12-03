@@ -1,19 +1,43 @@
 import { Suspense } from "react";
 import Link from "next/link";
-import { FileText, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { requireUser } from "@/server/auth/guards";
 import { PageHeader } from "@/components/ui/page-header";
 import { Button } from "@/components/ui/button";
-import { EmptyState } from "@/components/ui/empty-state";
 import { OutreachTabs } from "@/components/outreach/outreach-tabs";
+import { TemplateLibraryClient } from "@/components/outreach/template-library-client";
+import { listOutreachTemplates } from "@/server/email/template-library-service";
 
 export const metadata = {
   title: "Outreach Templates — Lead Reach AI",
   description: "Manage reusable outreach email templates with spintax, merge tags, and A/B variants.",
 };
 
-export default async function OutreachTemplatesPage() {
-  await requireUser();
+const PAGE_SIZE = 20;
+
+export default async function OutreachTemplatesPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ page?: string }>;
+}) {
+  const user = await requireUser();
+  const sp = searchParams ? await searchParams : {};
+  const page = Math.max(1, parseInt(sp?.page || "1", 10) || 1);
+
+  let loadError: string | null = null;
+  let result = {
+    templates: [] as any[],
+    total: 0,
+    page,
+    pageSize: PAGE_SIZE,
+    workspaceId: "",
+  };
+
+  try {
+    result = await listOutreachTemplates(user.id, { page, pageSize: PAGE_SIZE });
+  } catch (err: any) {
+    loadError = err?.message || "Failed to load outreach templates.";
+  }
 
   return (
     <div className="space-y-6">
@@ -30,16 +54,16 @@ export default async function OutreachTemplatesPage() {
       />
 
       <Suspense fallback={<div className="h-11 border-b border-border" />}>
-        <OutreachTabs activeTab="templates" />
+        <OutreachTabs activeTab="templates" templatesCount={result.total} />
       </Suspense>
 
-      <EmptyState
-        icon={<FileText size={20} />}
-        title="Outreach Template Library"
-        description="Save reusable subject & body templates with merge tags and spintax to launch campaigns faster."
-        actionLabel="Create Campaign with Template"
-        actionHref="/app/outreach/new"
-        actionIcon={<Plus size={14} />}
+      <TemplateLibraryClient
+        initialTemplates={result.templates}
+        initialTotal={result.total}
+        initialPage={result.page}
+        pageSize={result.pageSize}
+        workspaceId={result.workspaceId}
+        initialLoadError={loadError}
       />
     </div>
   );

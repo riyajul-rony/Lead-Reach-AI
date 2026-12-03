@@ -13,6 +13,7 @@ interface StoreSchema {
   account_limit_history: any[];
   admin_actions: any[];
   outreach_campaigns: any[];
+  outreach_templates: any[];
   campaign_recipients: any[];
   email_messages: any[];
   followup_sequences: any[];
@@ -55,6 +56,7 @@ function getInitialStore(): StoreSchema {
     account_limit_history: [],
     admin_actions: [],
     outreach_campaigns: [],
+    outreach_templates: [],
     campaign_recipients: [],
     email_messages: [],
     followup_sequences: [],
@@ -1653,5 +1655,41 @@ export const localDevStore = {
     (store as any)[table] = arr.filter((item) => !filter(item));
     saveStore();
     return { count: before - ((store[table] as any[]) || []).length };
+  },
+
+  // --- Outreach Templates ---
+  getOutreachTemplates: (filter?: (item: any) => boolean) => {
+    const store = loadStore();
+    if (!store.outreach_templates) store.outreach_templates = [];
+    return filter ? store.outreach_templates.filter(filter) : store.outreach_templates;
+  },
+  findOutreachTemplate: (filter: (item: any) => boolean) => {
+    const store = loadStore();
+    if (!store.outreach_templates) store.outreach_templates = [];
+    return store.outreach_templates.find(filter) || null;
+  },
+  saveOutreachTemplate: (item: any) => {
+    const store = loadStore();
+    if (!store.outreach_templates) store.outreach_templates = [];
+    const now = new Date().toISOString();
+    const idx = store.outreach_templates.findIndex((t) => t.id === item.id);
+    if (idx >= 0) {
+      store.outreach_templates[idx] = {
+        ...store.outreach_templates[idx],
+        ...item,
+        updated_at: item.updated_at || now,
+      };
+      saveStore();
+      return store.outreach_templates[idx];
+    }
+    const created = {
+      id: item.id || `ot-${Math.random().toString(36).slice(2, 10)}`,
+      created_at: item.created_at || now,
+      updated_at: item.updated_at || now,
+      ...item,
+    };
+    store.outreach_templates.unshift(created);
+    saveStore();
+    return created;
   },
 };

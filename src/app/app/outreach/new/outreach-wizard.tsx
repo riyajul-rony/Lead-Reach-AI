@@ -121,7 +121,9 @@ function formatWizardReplyBlockedMessage(accountsList: EmailAccountItem[]): stri
 export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolean } = {}) {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const initialMode = searchParams.get("mode") === "custom" ? "custom" : "ai";
+  const initialTemplateId = searchParams.get("template_id") || "";
+  const initialMode =
+    searchParams.get("mode") === "custom" || Boolean(initialTemplateId) ? "custom" : "ai";
   const initialSearchId = searchParams.get("search_id") || "";
 
   // Core Wizard Step State
@@ -198,6 +200,14 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
   const [enableAbTest, setEnableAbTest] = useState(false);
   const [variantBSubject, setVariantBSubject] = useState("");
   const [variantBBody, setVariantBBody] = useState("");
+  const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
+  const [availableTemplates, setAvailableTemplates] = useState<any[]>([]);
+  const [loadingTemplatesList, setLoadingTemplatesList] = useState(false);
+  const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
+  const [saveTemplateName, setSaveTemplateName] = useState("");
+  const [saveTemplateCategory, setSaveTemplateCategory] = useState("Cold Intro");
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [templateNotice, setTemplateNotice] = useState<string | null>(null);
 
   // Spam checker & Pre-send deliverability state
   const [spamResult, setSpamResult] = useState<SpamCheckResult | null>(null);
@@ -258,6 +268,96 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
       // Ignore parse error
     }
   }, []);
+
+  // 1b. Preload template if ?template_id= is provided
+  useEffect(() => {
+    if (!initialTemplateId) return;
+    let active = true;
+    fetch(`/api/v1/outreach/templates/${encodeURIComponent(initialTemplateId)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        const tpl = json?.data?.template;
+        if (!active || !tpl) return;
+        setMode("custom");
+        if (tpl.subject_template) setSubjectTemplate(tpl.subject_template);
+        if (tpl.body_template) setBodyTemplate(tpl.body_template);
+        if (Array.isArray(tpl.variants) && tpl.variants.length > 0) {
+          setEnableAbTest(true);
+          setVariantBSubject(tpl.variants[0].subject_template || "");
+          setVariantBBody(tpl.variants[0].body_template || "");
+        }
+        setTemplateNotice(`Loaded template "${tpl.name}"`);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [initialTemplateId]);
+
+  const handleOpenTemplatePicker = async () => {
+    setTemplatePickerOpen(true);
+    setLoadingTemplatesList(true);
+    try {
+      const res = await fetch("/api/v1/outreach/templates?page=1&pageSize=30");
+      const json = await res.json();
+      if (res.ok) {
+        setAvailableTemplates(json?.data?.templates || []);
+      }
+    } catch {}
+    setLoadingTemplatesList(false);
+  };
+
+  const applyTemplateToWizard = (tpl: any) => {
+    if (!tpl) return;
+    setMode("custom");
+    if (tpl.subject_template) setSubjectTemplate(tpl.subject_template);
+    if (tpl.body_template) setBodyTemplate(tpl.body_template);
+    if (Array.isArray(tpl.variants) && tpl.variants.length > 0) {
+      setEnableAbTest(true);
+      setVariantBSubject(tpl.variants[0].subject_template || "");
+      setVariantBBody(tpl.variants[0].body_template || "");
+    } else {
+      setEnableAbTest(false);
+    }
+    setTemplatePickerOpen(false);
+    setTemplateNotice(`Applied template "${tpl.name}"`);
+  };
+
+  const handleSaveAsTemplate = async () => {
+    if (!saveTemplateName.trim() || !subjectTemplate.trim() || !bodyTemplate.trim()) return;
+    setSavingTemplate(true);
+    try {
+      const variants =
+        enableAbTest && variantBSubject.trim() && variantBBody.trim()
+          ? [
+              {
+                label: "B",
+                subject_template: variantBSubject.trim(),
+                body_template: variantBBody,
+                weight: 50,
+              },
+            ]
+          : [];
+      const res = await fetch("/api/v1/outreach/templates", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: saveTemplateName.trim(),
+          category: saveTemplateCategory.trim() || null,
+          subject_template: subjectTemplate.trim(),
+          body_template: bodyTemplate,
+          variants,
+        }),
+      });
+      if (res.ok) {
+        setSaveTemplateOpen(false);
+        setSaveTemplateName("");
+        setTemplateNotice("Saved copy as reusable workspace template.");
+      }
+    } finally {
+      setSavingTemplate(false);
+    }
+  };
 
   // 2. Auto-save draft on state change
   useEffect(() => {
@@ -1048,6 +1148,21 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                   </p>
                 </button>
               </div>
+              <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                <span className="text-muted">
+                  Want to start from a saved workspace template?
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleOpenTemplatePicker();
+                    setCurrentStep(4);
+                  }}
+                  className="text-primary font-semibold hover:underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <FileText size={12} /> Choose template
+                </button>
+              </div>
             </div>
 
             {/* Sending Schedule Summary + Collapsible Advanced Settings */}
@@ -1794,16 +1909,125 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
       {/* ========================================================== */}
       {currentStep === 4 && (
         <div className="rounded-xl border border-border bg-surface p-6 sm:p-8 space-y-6">
-          <div>
-            <h2 className="text-lg font-bold flex items-center gap-2 text-fg">
-              <FileText className="text-primary" size={20} /> Step 4: Email Content &amp; Copy
-            </h2>
-            <p className="text-xs text-muted mt-1">
-              {mode === "ai"
-                ? "Configure the AI prompt and sample message. The AI will customize the opening line for each prospect."
-                : "Write your outreach message template. Click variable chips below to insert merge tags."}
-            </p>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold flex items-center gap-2 text-fg">
+                <FileText className="text-primary" size={20} /> Step 4: Email Content &amp; Copy
+              </h2>
+              <p className="text-xs text-muted mt-1">
+                {mode === "ai"
+                  ? "Configure the AI prompt and sample message. The AI will customize the opening line for each prospect."
+                  : "Write your outreach message template. Click variable chips below to insert merge tags."}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={handleOpenTemplatePicker}
+                icon={<FileText size={13} />}
+              >
+                Choose template
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setSaveTemplateOpen((prev) => !prev)}
+                icon={<Plus size={13} />}
+              >
+                Save as template
+              </Button>
+            </div>
           </div>
+
+          {templateNotice && (
+            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+              <Check size={13} /> {templateNotice}
+            </div>
+          )}
+
+          {saveTemplateOpen && (
+            <div className="rounded-xl border border-border bg-bgSubtle p-4 space-y-3">
+              <div className="text-xs font-semibold text-fg">Save current copy as reusable template</div>
+              <div className="grid gap-2 sm:grid-cols-3">
+                <input
+                  type="text"
+                  value={saveTemplateName}
+                  onChange={(e) => setSaveTemplateName(e.target.value)}
+                  className="input h-9 text-xs"
+                  placeholder="Template name (e.g. Agency Intro)"
+                />
+                <input
+                  type="text"
+                  value={saveTemplateCategory}
+                  onChange={(e) => setSaveTemplateCategory(e.target.value)}
+                  className="input h-9 text-xs"
+                  placeholder="Category"
+                />
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    disabled={savingTemplate || !saveTemplateName.trim()}
+                    onClick={handleSaveAsTemplate}
+                  >
+                    {savingTemplate ? "Saving..." : "Save Template"}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setSaveTemplateOpen(false)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {templatePickerOpen && (
+            <div className="rounded-xl border border-border bg-bgSubtle p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-fg">Choose from Workspace Template Library</span>
+                <button
+                  type="button"
+                  onClick={() => setTemplatePickerOpen(false)}
+                  className="text-xs text-muted hover:text-fg cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+              {loadingTemplatesList ? (
+                <div className="text-xs text-muted py-2">Loading saved templates...</div>
+              ) : availableTemplates.length === 0 ? (
+                <div className="text-xs text-muted py-2">
+                  No saved templates in this workspace yet. Write your copy below and click &quot;Save as template&quot;, or visit{" "}
+                  <Link href="/app/outreach/templates" className="text-primary hover:underline">
+                    Templates
+                  </Link>
+                  .
+                </div>
+              ) : (
+                <div className="grid gap-2 sm:grid-cols-2 max-h-56 overflow-y-auto">
+                  {availableTemplates.map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => applyTemplateToWizard(tpl)}
+                      className="text-left p-3 rounded-lg border border-border bg-surface hover:border-primary/50 transition-colors cursor-pointer space-y-1"
+                    >
+                      <div className="font-semibold text-xs text-fg truncate">{tpl.name}</div>
+                      <div className="text-[11px] text-muted truncate">{tpl.subject_template}</div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Left Column: Subject & Body Editor */}
