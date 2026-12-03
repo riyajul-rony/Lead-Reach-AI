@@ -4,6 +4,10 @@ import { withApifyKeyPool } from "./pool-service";
 import type { RawLead } from "../types";
 import { logger } from "@/server/logger";
 import { normalizePersonName } from "@/lib/person-name";
+import {
+  classifyLeadSeniority,
+  orderDecisionMakersByPrimaryPriority,
+} from "@/lib/seniority-classifier";
 
 export const DEFAULT_B2B_ACTOR_ID =
   "disarming_screw-owner/1-2-000-leads-apollo-scraper-replacement-b2b-b2c-leads";
@@ -29,6 +33,7 @@ export interface B2BLeadsSearchOptions {
 export interface B2BLeadRecord {
   name?: string;
   jobTitle?: string;
+  seniority?: string;
   companyName: string;
   companyDomain?: string;
   email?: string;
@@ -365,6 +370,7 @@ export interface GroupedCompanyLead {
   decision_makers: Array<{
     name: string;
     title: string;
+    seniority?: string;
     email?: string;
     emailStatus?: string;
     phone?: string;
@@ -401,6 +407,8 @@ export function groupPersonLeadsByCompany(
     const fullName = normalizePersonName(rawFullName);
 
     const title = String(item.title || item.job_title || item.jobTitle || item.headline || "").trim();
+    const rawSeniority = item.seniority || item.seniority_level || item.seniorityLevel || undefined;
+    const seniority = classifyLeadSeniority(title, typeof rawSeniority === "string" ? rawSeniority : undefined);
     const domain = item.website || item.company_domain || item.companyDomain || item.company_website || undefined;
     const email = item.email || item.personal_email || item.businessEmail || undefined;
     const phone = item.mobile_phone || item.work_direct_phone || item.corporate_phone || item.phone || item.mobile_number || item.company_phone || undefined;
@@ -412,6 +420,7 @@ export function groupPersonLeadsByCompany(
     const dmRecord = {
       name: fullName,
       title: title || "Decision Maker",
+      seniority,
       email,
       emailStatus: item.email_status || item.emailStatus || (email ? "valid" : undefined),
       phone,
@@ -446,7 +455,10 @@ export function groupPersonLeadsByCompany(
     }
   }
 
-  return Array.from(groupedMap.values());
+  return Array.from(groupedMap.values()).map((comp) => ({
+    ...comp,
+    decision_makers: orderDecisionMakersByPrimaryPriority(comp.decision_makers),
+  }));
 }
 
 /**
@@ -589,6 +601,8 @@ export async function searchB2BLeadsApify(
         ).trim();
         const fullName = normalizePersonName(rawFullName);
         const title = String(item.title || item.job_title || item.jobTitle || item.headline || "").trim();
+        const rawSeniority = item.seniority || item.seniority_level || item.seniorityLevel || undefined;
+        const seniority = classifyLeadSeniority(title, typeof rawSeniority === "string" ? rawSeniority : undefined);
         const domain = item.website || item.company_domain || item.companyDomain || undefined;
         const email = item.email || item.personal_email || item.businessEmail || undefined;
         const phone = item.mobile_phone || item.work_direct_phone || item.corporate_phone || item.phone || item.mobile_number || undefined;
@@ -599,6 +613,7 @@ export async function searchB2BLeadsApify(
         return {
           name: fullName || undefined,
           jobTitle: title || undefined,
+          seniority,
           companyName,
           companyDomain: domain,
           email,
@@ -634,6 +649,7 @@ export async function searchB2BLeadsApify(
         extra: {
           founder_name: primaryDm?.name,
           job_title: primaryDm?.title,
+          seniority: primaryDm?.seniority || classifyLeadSeniority(primaryDm?.title),
           founder_email: primaryDm?.email,
           founder_phones: primaryDm?.phone ? [primaryDm.phone] : [],
           founder_socials: primaryDm?.profileUrl ? [primaryDm.profileUrl] : [],

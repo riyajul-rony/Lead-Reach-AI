@@ -144,4 +144,50 @@ describe("Phase 6c Item 2 (BUG-016): POST /api/v1/outreach/recipients/validate",
       last_name: "Clements",
     });
   });
+
+  it("avoids choosing an Assistant / Support decision maker as primary outreach contact when another DM has an email", async () => {
+    const liSearchId = `search-li-assist-${Date.now()}`;
+    await db.leads.create({
+      data: {
+        id: `lead-li-assist-${Date.now()}`,
+        user_id: userId,
+        search_id: liSearchId,
+        dedupe_key: `dk-li-assist-${Date.now()}`,
+        company_name: "Chairman Co",
+        email: "assistant@chairmanco.com",
+        source: "linkedin",
+        status: "new",
+        extra: {
+          founder_name: "Suzanne Clements",
+          job_title: "Assistant to Chairman",
+          seniority: "Founder/CXO",
+          decision_makers: [
+            { name: "Suzanne Clements", title: "Assistant to Chairman", email: "assistant@chairmanco.com" },
+            { name: "Elena Vance", title: "Co-founder & CEO", email: "elena@chairmanco.com" },
+          ],
+        },
+      },
+    });
+
+    const req = new NextRequest("http://localhost:3000/api/v1/outreach/recipients/validate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        source: "leads",
+        searchId: liSearchId,
+        onlyWithEmail: true,
+      }),
+    });
+
+    const res = await POST(req);
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json.data.validRecipients[0]).toMatchObject({
+      email: "elena@chairmanco.com",
+      name: "Elena Vance",
+      first_name: "Elena",
+      job_title: "Co-founder & CEO",
+    });
+  });
 });
