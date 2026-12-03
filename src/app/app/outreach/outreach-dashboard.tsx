@@ -25,6 +25,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { InfoTooltip } from "@/components/outreach/info-tooltip";
+import { OutreachTabs } from "@/components/outreach/outreach-tabs";
 
 export interface CampaignSummary {
   id: string;
@@ -74,6 +75,7 @@ interface OutreachDashboardProps {
   initialReplies?: ReplySummary[];
   totalRepliesCount?: number;
   trialExpired?: boolean;
+  initialActiveTab?: "campaigns" | "replies";
 }
 
 export function OutreachDashboard({
@@ -83,10 +85,14 @@ export function OutreachDashboard({
   initialReplies = [],
   totalRepliesCount = 0,
   trialExpired = false,
+  initialActiveTab,
 }: OutreachDashboardProps) {
   const searchParams = useSearchParams();
   const initialTabParam = searchParams.get("tab");
-  const validTab = initialTabParam === "replies" ? "replies" : "campaigns";
+  const validTab =
+    initialTabParam === "replies" || (!initialTabParam && initialActiveTab === "replies")
+      ? "replies"
+      : "campaigns";
 
   const [activeTab, setActiveTab] = useState<"campaigns" | "replies">(validTab);
   const [campaigns, setCampaigns] = useState<CampaignSummary[]>(initialCampaigns);
@@ -183,53 +189,12 @@ export function OutreachDashboard({
       )}
 
       {/* Main Navigation Tabs */}
-      <div className="flex items-center gap-1 border-b border-border pb-px" role="tablist">
-        <button
-          type="button"
-          id="tab-btn-campaigns"
-          role="tab"
-          aria-selected={activeTab === "campaigns"}
-          onClick={() => handleTabChange("campaigns")}
-          className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-all -mb-px ${
-            activeTab === "campaigns"
-              ? "border-primary text-primary font-semibold"
-              : "border-transparent text-muted hover:text-fg"
-          }`}
-        >
-          <Send size={15} />
-          <span>Campaigns</span>
-          <span
-            className={`ml-1 text-[11px] px-2 py-0.5 rounded-full font-mono ${
-              activeTab === "campaigns"
-                ? "bg-primary/10 text-primary"
-                : "bg-bgSubtle border border-border text-muted"
-            }`}
-          >
-            {campaigns.length}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          id="tab-btn-replies"
-          role="tab"
-          aria-selected={activeTab === "replies"}
-          onClick={() => handleTabChange("replies")}
-          className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-all -mb-px ${
-            activeTab === "replies"
-              ? "border-primary text-primary font-semibold"
-              : "border-transparent text-muted hover:text-fg"
-          }`}
-        >
-          <MessageSquareReply size={15} />
-          <span>Inbox &amp; Replies</span>
-          {totalRepliesCount > 0 && (
-            <span className="ml-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold font-mono">
-              {totalRepliesCount}
-            </span>
-          )}
-        </button>
-      </div>
+      <OutreachTabs
+        activeTab={activeTab}
+        campaignsCount={campaigns.length}
+        repliesCount={totalRepliesCount}
+        onSelectOverviewTab={handleTabChange}
+      />
 
       {/* ========================================================== */}
       {/* TAB 1: CAMPAIGNS                                           */}

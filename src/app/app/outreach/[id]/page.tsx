@@ -1,8 +1,10 @@
 import Link from "next/link";
+import { Suspense } from "react";
 import { ArrowLeft } from "lucide-react";
 import { requireUser } from "@/server/auth/guards";
 import { getCampaignDetails } from "@/server/email/campaign-service";
 import { CampaignDetailClient } from "./campaign-detail-client";
+import { OutreachTabs } from "@/components/outreach/outreach-tabs";
 
 export const metadata = {
   title: "Campaign Details — Lead Reach AI",
@@ -33,6 +35,9 @@ export default async function OutreachCampaignDetailPage({
 
   return (
     <div className="mx-auto max-w-6xl space-y-8 pb-16">
+      <Suspense fallback={<div className="h-11 border-b border-border" />}>
+        <OutreachTabs activeTab="campaigns" />
+      </Suspense>
       <CampaignDetailClient campaignId={id} initialData={initialData} />
     </div>
   );

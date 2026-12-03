@@ -4,6 +4,7 @@ import { ArrowLeft } from "lucide-react";
 import { requireUser } from "@/server/auth/guards";
 import { getTrialStatus } from "@/server/billing/trial";
 import { OutreachWizard } from "./outreach-wizard";
+import { OutreachTabs } from "@/components/outreach/outreach-tabs";
 
 export const metadata = {
   title: "New Outreach Campaign — Lead Reach AI",
@@ -31,6 +32,10 @@ export default async function NewOutreachCampaignPage() {
 
   return (
     <div className="space-y-6 pb-16">
+      <Suspense fallback={<div className="h-11 border-b border-border" />}>
+        <OutreachTabs activeTab="campaigns" />
+      </Suspense>
+
       {/* Top Navigation */}
       <div className="flex items-center gap-2 text-xs text-muted">
         <Link
