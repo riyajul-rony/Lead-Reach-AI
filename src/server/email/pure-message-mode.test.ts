@@ -94,6 +94,7 @@ describe("Phase 6 Task 1: Pure Message Mode (no body injection)", () => {
       smtp_password: "app-password",
       imap_host: "imap.gmail.com",
       imap_port: 993,
+      imap_check_result: { ok: true, checkedAt: new Date() },
     });
 
     const camp = await createOutreachCampaign(userId, {
@@ -237,6 +238,7 @@ describe("Phase 6 Task 1: Pure Message Mode (no body injection)", () => {
       smtp_password: "app-password",
       imap_host: "imap.gmail.com",
       imap_port: 993,
+      imap_check_result: { ok: true, checkedAt: new Date() },
     });
 
     const camp = await createOutreachCampaign(userId, {

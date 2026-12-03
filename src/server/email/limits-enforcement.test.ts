@@ -56,6 +56,8 @@ describe("Limits Enforcement: Warmup Daily Limits & Plan Limits (Initial + Follo
         warmup_daily_increment: 5,
         warmup_max_limit: 50,
         status: "active",
+        imap_check_status: "ok",
+        imap_checked_at: now,
       },
     });
 
@@ -67,6 +69,7 @@ describe("Limits Enforcement: Warmup Daily Limits & Plan Limits (Initial + Follo
         mode: "custom",
         status: "running",
         timezone: "UTC",
+        source_ref: { sender_account_ids: [acc.id] },
       },
     });
 
@@ -172,6 +175,8 @@ describe("Limits Enforcement: Warmup Daily Limits & Plan Limits (Initial + Follo
         hourly_limit: 25,
         daily_limit: 150,
         status: "active",
+        imap_check_status: "ok",
+        imap_checked_at: now,
       },
     });
 
@@ -183,6 +188,7 @@ describe("Limits Enforcement: Warmup Daily Limits & Plan Limits (Initial + Follo
         mode: "custom",
         status: "running",
         timezone: "UTC",
+        source_ref: { sender_account_ids: [acc.id] },
       },
     });
 

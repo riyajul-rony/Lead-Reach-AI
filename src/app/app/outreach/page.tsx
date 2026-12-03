@@ -110,6 +110,8 @@ export default async function OutreachOverviewPage({
     failedCount: c.failedCount || 0,
     openedCount: c.openedCount || 0,
     waitingSummary: c.waitingSummary || null,
+    followupBlocked: Boolean(c.followupBlocked),
+    followupBlockedReason: c.followupBlockedReason || null,
     created_at: c.created_at ? new Date(c.created_at).toISOString() : undefined,
     launched_at: c.launched_at ? new Date(c.launched_at).toISOString() : undefined,
   }));

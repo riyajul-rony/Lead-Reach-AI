@@ -315,9 +315,18 @@ describe("Prompt 01 (B-03): Remove Google OAuth Mailbox Connection, App Password
         source_ref: { sender_account_ids: [legacyAccount.id] },
       },
     });
-    await saveCampaignSequence(userId, campaign.id, "Seq", [
-      { step_no: 1, delay_days: 1, mode: "custom", subject_template: "Re: Hi", body_template: "Followup" },
-    ]);
+    await db.campaign_steps.createMany({
+      data: [
+        {
+          campaign_id: campaign.id,
+          step_no: 1,
+          delay_days: 1,
+          mode: "custom",
+          subject_template: "Re: Hi",
+          body_template: "Followup",
+        },
+      ],
+    });
 
     const queuedRecipient = await db.campaign_recipients.create({
       data: {

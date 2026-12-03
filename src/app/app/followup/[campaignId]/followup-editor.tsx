@@ -29,10 +29,14 @@ export function FollowupEditor({
   campaignId,
   initialSequenceName,
   initialSteps,
+  followupBlocked = false,
+  followupBlockMessage = null,
 }: {
   campaignId: string;
   initialSequenceName: string;
   initialSteps: FollowupStep[];
+  followupBlocked?: boolean;
+  followupBlockMessage?: string | null;
 }) {
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -40,9 +44,10 @@ export function FollowupEditor({
 
   const [sequenceName, setSequenceName] = useState(initialSequenceName || "Campaign Followup Sequence");
   const [steps, setSteps] = useState<FollowupStep[]>(initialSteps || []);
+  const saveBlockedByReplyCheck = followupBlocked && steps.length > 0;
 
   const handleAddStep = () => {
-    if (steps.length >= 5) return;
+    if (steps.length >= 5 || followupBlocked) return;
     const newStepNo = steps.length + 1;
     setSteps([
       ...steps,
@@ -72,6 +77,13 @@ export function FollowupEditor({
   };
 
   const handleSave = async () => {
+    if (saveBlockedByReplyCheck) {
+      setErrorMsg(
+        followupBlockMessage ||
+          "Cannot use follow-up steps because sender account does not support reply detection. Fix the IMAP connection in Email Accounts and run Test to enable follow-ups and stop-on-reply."
+      );
+      return;
+    }
     setSaving(true);
     setErrorMsg(null);
     setSaveSuccess(false);
@@ -111,12 +123,45 @@ export function FollowupEditor({
         </Link>
         <Button
           onClick={handleSave}
-          disabled={saving}
+          disabled={saving || saveBlockedByReplyCheck}
           size="sm"
         >
           <Save size={14} className="mr-1.5" /> {saving ? "Saving..." : "Save Sequence"}
         </Button>
       </div>
+
+      {followupBlocked && (
+        <div
+          role="alert"
+          className="p-4 rounded-lg bg-red-500/10 border border-red-500/30 text-red-700 dark:text-red-300 text-xs space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2 font-semibold">
+              <AlertCircle size={16} className="shrink-0" />
+              <span>
+                {initialSteps.length > 0
+                  ? "Follow-ups Blocked (Saved Steps Preserved)"
+                  : "Follow-ups Unavailable Until IMAP Check Succeeds"}
+              </span>
+            </div>
+            <Link
+              href="/app/email-accounts"
+              className="font-semibold underline hover:opacity-80"
+            >
+              Fix in Email Accounts →
+            </Link>
+          </div>
+          <p className="leading-relaxed">
+            {followupBlockMessage ||
+              "Cannot use follow-up steps because sender account does not support reply detection. Fix the IMAP connection in Email Accounts and run Test to enable follow-ups and stop-on-reply."}
+          </p>
+          {initialSteps.length > 0 && (
+            <p className="text-[11px] opacity-90">
+              Your existing saved follow-up steps have not been deleted, and initial campaign emails continue normally, but follow-ups will not be sent until the mailbox IMAP check succeeds.
+            </p>
+          )}
+        </div>
+      )}
 
       {saveSuccess && (
         <div className="p-3.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-xs flex items-center gap-2">
@@ -235,7 +280,8 @@ export function FollowupEditor({
       {steps.length < 5 && (
         <button
           onClick={handleAddStep}
-          className="w-full flex items-center justify-center gap-2 py-3 rounded-lg border border-dashed border-border hover:border-brand/60 text-muted hover:text-fg bg-surface hover:bg-surfaceHover transition text-xs font-medium"
+          disabled={followupBlocked}
+          className="w-full flex items-center justify-center gap-2 py-3 rounded-lg border border-dashed border-border hover:border-brand/60 text-muted hover:text-fg bg-surface hover:bg-surfaceHover transition text-xs font-medium disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Plus size={15} /> Add Followup Step ({steps.length}/5)
         </button>
@@ -245,7 +291,7 @@ export function FollowupEditor({
       <div className="flex justify-end pt-2">
         <Button
           onClick={handleSave}
-          disabled={saving}
+          disabled={saving || saveBlockedByReplyCheck}
         >
           <Save size={14} className="mr-1.5" /> {saving ? "Saving..." : "Save Sequence Changes"}
         </Button>

@@ -148,6 +148,8 @@ describe("Task 9 — Admin Workspace Sending Pause & Audit Controls", () => {
         warmup_enabled: true,
         daily_limit: 50,
         status: "active",
+        imap_check_status: "ok",
+        imap_checked_at: new Date(),
       },
     });
     await db.email_accounts.create({
@@ -171,6 +173,8 @@ describe("Task 9 — Admin Workspace Sending Pause & Audit Controls", () => {
         warmup_enabled: true,
         daily_limit: 50,
         status: "active",
+        imap_check_status: "ok",
+        imap_checked_at: new Date(),
       },
     });
     const accB = await db.email_accounts.create({
@@ -201,6 +205,7 @@ describe("Task 9 — Admin Workspace Sending Pause & Audit Controls", () => {
         status: "running",
         send_window: { startHour: 0, endHour: 24 },
         days_of_week: [1, 2, 3, 4, 5, 6, 7],
+        source_ref: { sender_account_ids: [accA1.id] },
       },
     });
     await saveCampaignSequence(userA, campA.id, "Seq A", [

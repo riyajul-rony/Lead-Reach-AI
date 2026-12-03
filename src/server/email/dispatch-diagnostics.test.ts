@@ -296,6 +296,7 @@ describe("Dispatch Diagnostics & Campaign Waiting Summary", () => {
       smtp_password: "secret",
       imap_host: "imap.agency.io",
       imap_port: 993,
+      imap_check_result: { ok: true, checkedAt: now },
     });
 
     const camp = await db.outreach_campaigns.create({
@@ -307,6 +308,7 @@ describe("Dispatch Diagnostics & Campaign Waiting Summary", () => {
         timezone: "UTC",
         send_window: { startHour: 9, endHour: 18 },
         days_of_week: [1, 2, 3, 4, 5],
+        source_ref: { sender_account_ids: [acc.id] },
       },
     });
     await saveCampaignSequence(userId, camp.id, "Seq", [

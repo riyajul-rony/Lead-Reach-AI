@@ -1,6 +1,6 @@
 import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/server/db";
-import { accountHasWorkingReplyDetection } from "@/server/email/account-service";
+import { canUseFollowUps } from "@/server/email/account-service";
 import {
   getAccountDailyCapacitySnapshot,
   getUtcNextDayStart,
@@ -150,6 +150,9 @@ const ACCOUNT_SELECT = {
   imap_password_enc: true,
   reply_inbox_account_id: true,
   last_error: true,
+  imap_check_status: true,
+  imap_checked_at: true,
+  imap_check_error: true,
 } satisfies Prisma.email_accountsSelect;
 
 /**
@@ -186,7 +189,7 @@ export async function evaluateSingleAccountReadiness(
     return res;
   }
 
-  if (requireReplyDetection && !accountHasWorkingReplyDetection(account).capable) {
+  if (requireReplyDetection && !canUseFollowUps(account).allowed) {
     res = { ready: false, reason: "inbox_inactive_or_unhealthy" };
     cache.set(cacheKey, res);
     return res;
@@ -270,6 +273,76 @@ export async function evaluateSingleAccountReadiness(
   return res;
 }
 
+async function hydrateReplyInboxes(accounts: any[], userId: string): Promise<any[]> {
+  const replyIds = Array.from(
+    new Set(accounts.map((a) => a?.reply_inbox_account_id).filter(Boolean))
+  ) as string[];
+  if (replyIds.length === 0 || !db.email_accounts?.findMany) return accounts;
+
+  try {
+    const replyRows = await db.email_accounts.findMany({
+      where: { user_id: userId, id: { in: replyIds } },
+      select: ACCOUNT_SELECT,
+    });
+    const byId = new Map<string, any>(replyRows.map((r: any) => [r.id, r]));
+    return accounts.map((a) =>
+      a?.reply_inbox_account_id && !a.reply_inbox
+        ? { ...a, reply_inbox: byId.get(a.reply_inbox_account_id) || null }
+        : a
+    );
+  } catch {
+    return accounts;
+  }
+}
+
+/**
+ * Loads sender accounts explicitly linked to a campaign (via outreach_campaign_accounts or source_ref).
+ * Returns [] if none are linked.
+ */
+export async function loadExplicitCampaignSenderAccounts(campaign: {
+  id: string;
+  user_id: string;
+  source_ref?: any;
+}): Promise<any[]> {
+  let accountIds: string[] = [];
+  const inlineAccounts: any[] = [];
+  try {
+    if (db.outreach_campaign_accounts?.findMany) {
+      const links = await db.outreach_campaign_accounts.findMany({
+        where: { campaign_id: campaign.id },
+        select: { email_account_id: true },
+      });
+      for (const l of links || []) {
+        const id = l?.email_account_id || l?.email_account?.id;
+        if (id) accountIds.push(id);
+        if (l?.email_account) inlineAccounts.push(l.email_account);
+      }
+    }
+  } catch {}
+
+  if (accountIds.length === 0 && Array.isArray((campaign?.source_ref as any)?.sender_account_ids)) {
+    accountIds = (campaign.source_ref as any).sender_account_ids.filter(Boolean);
+  }
+
+  const uniqueIds = Array.from(new Set(accountIds));
+  if (uniqueIds.length === 0) {
+    return inlineAccounts.length > 0
+      ? await hydrateReplyInboxes(inlineAccounts, campaign.user_id)
+      : [];
+  }
+
+  try {
+    const rows = await db.email_accounts.findMany({
+      where: { user_id: campaign.user_id, id: { in: uniqueIds } },
+      select: ACCOUNT_SELECT,
+    });
+    const merged = rows.length > 0 ? rows : inlineAccounts;
+    return await hydrateReplyInboxes(merged, campaign.user_id);
+  } catch {
+    return inlineAccounts;
+  }
+}
+
 /**
  * Loads all sender accounts linked to a campaign (plus any assigned accounts on recipients).
  */
@@ -278,13 +351,18 @@ export async function loadCampaignCandidateAccounts(
   extraAccountIds: string[] = []
 ): Promise<any[]> {
   let accountIds: string[] = [];
+  const inlineAccounts: any[] = [];
   try {
     if (db.outreach_campaign_accounts?.findMany) {
       const links = await db.outreach_campaign_accounts.findMany({
         where: { campaign_id: campaign.id },
         select: { email_account_id: true },
       });
-      accountIds = links.map((l: any) => l.email_account_id).filter(Boolean);
+      for (const l of links || []) {
+        const id = l?.email_account_id || l?.email_account?.id;
+        if (id) accountIds.push(id);
+        if (l?.email_account) inlineAccounts.push(l.email_account);
+      }
     }
   } catch {}
 
@@ -295,18 +373,20 @@ export async function loadCampaignCandidateAccounts(
   const allRequestedIds = Array.from(new Set([...accountIds, ...extraAccountIds.filter(Boolean)]));
 
   try {
-    if (allRequestedIds.length > 0) {
-      return await db.email_accounts.findMany({
-        where: { user_id: campaign.user_id, id: { in: allRequestedIds } },
-        select: ACCOUNT_SELECT,
-      });
-    }
-    return await db.email_accounts.findMany({
-      where: { user_id: campaign.user_id },
-      select: ACCOUNT_SELECT,
-    });
+    const rows =
+      allRequestedIds.length > 0
+        ? await db.email_accounts.findMany({
+            where: { user_id: campaign.user_id, id: { in: allRequestedIds } },
+            select: ACCOUNT_SELECT,
+          })
+        : await db.email_accounts.findMany({
+            where: { user_id: campaign.user_id },
+            select: ACCOUNT_SELECT,
+          });
+    const merged = rows.length > 0 ? rows : inlineAccounts;
+    return await hydrateReplyInboxes(merged, campaign.user_id);
   } catch {
-    return [];
+    return inlineAccounts;
   }
 }
 

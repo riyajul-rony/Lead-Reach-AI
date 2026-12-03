@@ -53,6 +53,7 @@ describe("Email Accounts Reply Detection Readiness (API + Launch Guard)", () => 
       imap_port: 993,
       imap_security: "ssl",
       warmup_enabled: true,
+      imap_check_result: { ok: true, checkedAt: new Date() },
     });
 
     const acc2 = await createEmailAccount(userId, {
@@ -68,9 +69,10 @@ describe("Email Accounts Reply Detection Readiness (API + Launch Guard)", () => 
       imap_port: 993,
       imap_security: "ssl",
       warmup_enabled: true,
+      imap_check_result: { ok: true, checkedAt: new Date() },
     });
 
-    // Newly connected accounts have not been polled yet (last_polled_at is null)
+    // Accounts whose IMAP check succeeded are ready for follow-ups even before first periodic poll
     const listed = await listEmailAccounts(userId);
     expect(listed).toHaveLength(2);
     for (const acc of listed) {
