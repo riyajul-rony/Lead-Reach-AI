@@ -1,4 +1,4 @@
-import { formatSocialUrl } from "./enrichment";
+import { formatSocialUrl, normalizeAndRankLeadEmails } from "./enrichment";
 
 /**
  * Standardizes raw database lead records into the 18-attribute comprehensive structure
@@ -10,13 +10,20 @@ export function formatLeadRecord(r: any, locationHint = "") {
   const phone = (r.phone || r.phone_raw || r.phoneRaw || r.phoneE164 || "").replace(/^\+/, "").trim();
   const prof = r.extra?.profile;
 
-  const companyEmails: string[] = prof?.company_emails?.length
-    ? prof.company_emails
-    : r.extra?.company_email
-    ? [r.extra.company_email]
-    : r.email
-    ? [r.email]
-    : [];
+  const ranked = normalizeAndRankLeadEmails({
+    founderEmails: prof?.founder_emails,
+    companyEmails: [
+      r.email,
+      ...(Array.isArray(r.additional_emails) ? r.additional_emails : []),
+      ...(Array.isArray(prof?.company_emails) ? prof.company_emails : []),
+      ...(Array.isArray(r.extra?.company_emails) ? r.extra.company_emails : []),
+      r.extra?.company_email,
+    ],
+    managerEmails: prof?.manager_emails,
+    website: r.website || prof?.company_website,
+  });
+
+  const companyEmails: string[] = ranked.allEmails;
 
   const companyPhones: string[] = prof?.company_phones?.length
     ? prof.company_phones
@@ -64,8 +71,15 @@ export function formatLeadRecord(r: any, locationHint = "") {
     : [];
 
   return {
+    id: r.id || undefined,
+    search_id: r.search_id || undefined,
     // 1-10 Company details
     company_name: name,
+    email: ranked.primaryEmail || r.email || undefined,
+    email_status: r.email_status || undefined,
+    email_type: r.email_type || ranked.emailType || undefined,
+    email_source: r.email_source || r.extra?.email_source || undefined,
+    additional_emails: ranked.additionalEmails,
     company_emails: companyEmails,
     company_phones: companyPhones,
     company_website: r.website || prof?.company_website || undefined,

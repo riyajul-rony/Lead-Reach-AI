@@ -764,11 +764,13 @@ model leads {
   user_id       String       @db.Uuid
   search_id     String?      @db.Uuid
   dedupe_key    String
-  company_name  String
-  email         String?
-  email_status  EmailStatus?
-  email_type    EmailType?
-  phone         String?
+  company_name      String
+  email             String?
+  email_status      EmailStatus?
+  email_type        EmailType?
+  email_source      String?
+  additional_emails String[]     @default([])
+  phone             String?
   phone_raw     String?
   website       String?
   address       String?

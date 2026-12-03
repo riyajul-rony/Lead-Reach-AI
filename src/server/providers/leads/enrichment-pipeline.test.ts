@@ -253,7 +253,8 @@ describe("Phase 4: Website Scraper & Lead Enrichment Pipeline", () => {
       const body = await res.json();
       expect(body.data).toBeDefined();
       expect(body.data.email).toBeTruthy();
-      expect(body.data.email_status).toBe("valid");
+      expect(body.data.email_status).toBe("unknown");
+      expect(body.data.email_source).toBe("web_scrape");
 
       // Verify updated record in DB
       const updated = await db.leads.findUnique({ where: { id: leadAId } });

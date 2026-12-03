@@ -249,7 +249,7 @@ export function formatSocialUrl(u?: string, platform?: "facebook" | "instagram" 
 }
 
 export function cleanExtractedEmail(raw: string): string | null {
-  if (!raw || !raw.includes("@")) return null;
+  if (!raw || typeof raw !== "string" || !raw.includes("@")) return null;
   let cleaned = raw.toLowerCase().trim().replace(/%20/g, "").replace(/\s+/g, "");
 
   // Drop image filenames & assets disguised as emails (e.g. logo@2x.png, icon@3x.jpg)
@@ -260,8 +260,8 @@ export function cleanExtractedEmail(raw: string): string | null {
     return null;
   }
 
-  // Strip leading non-alphanumeric
-  cleaned = cleaned.replace(/^[^a-z0-9]+/, "");
+  // Strip leading non-alphanumeric & surrounding brackets/quotes
+  cleaned = cleaned.replace(/^[<"']+|[>"']+$/g, "").replace(/^[^a-z0-9]+/, "");
 
   // Strip glued leading postal codes: e.g. "10518theborocafeandmarket" -> "theborocafeandmarket"
   cleaned = cleaned.replace(/^\d{4,6}([a-z])/i, "$1");
@@ -269,13 +269,184 @@ export function cleanExtractedEmail(raw: string): string | null {
   // Fix glued trailing words stuck to common TLDs: .commade -> .com, .comcontact -> .com, .orgabout -> .org
   cleaned = cleaned.replace(/(\.(?:com|org|net|edu|gov|io|co|uk|us|biz|info|ca|de|fr|au|nl|bd|me|app))[a-z]{3,}$/i, "$1");
 
-  if (/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,14}$/i.test(cleaned)) {
-    const domain = cleaned.split("@")[1];
-    const junkDomains = ["example.com", "sample.com", "test.com", "domain.com", "email.com", "sentry.io"];
+  if (cleaned.length > 254) return null;
+  const parts = cleaned.split("@");
+  if (parts.length !== 2) return null;
+  const [local, domain] = parts;
+  if (!local || local.length > 64 || !domain || domain.includes("..") || local.includes("..")) {
+    return null;
+  }
+  if (local.startsWith(".") || local.endsWith(".") || domain.startsWith(".") || domain.endsWith(".")) {
+    return null;
+  }
+
+  if (/^[a-z0-9](?:[a-z0-9._%+-]*[a-z0-9])?@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,14}$/i.test(cleaned)) {
+    const junkDomains = [
+      "example.com",
+      "sample.com",
+      "test.com",
+      "domain.com",
+      "email.com",
+      "yourdomain.com",
+      "sentry.io",
+      "ingest.sentry.io",
+      "wixpress.com",
+      "sentry.wixpress.com",
+    ];
     if (junkDomains.includes(domain)) return null;
     return cleaned;
   }
   return null;
+}
+
+const AUTOMATED_LOCAL_PREFIXES = [
+  "noreply",
+  "no-reply",
+  "donotreply",
+  "do-not-reply",
+  "mailer-daemon",
+  "postmaster",
+  "bounce",
+  "bounces",
+  "unsubscribe",
+];
+
+const PREFERRED_CONTACT_LOCALS = ["info", "contact", "hello", "hi", "team", "office"];
+const BUSINESS_ROLE_LOCALS = [
+  "sales",
+  "support",
+  "booking",
+  "bookings",
+  "appointments",
+  "reservations",
+  "orders",
+  "billing",
+  "admin",
+  "enquiries",
+  "inquiries",
+  "help",
+  "careers",
+  "jobs",
+  "hr",
+  "legal",
+  "privacy",
+  "press",
+  "media",
+  "marketing",
+];
+
+export function extractDomainHostname(url?: string | null): string {
+  if (!url || typeof url !== "string") return "";
+  const trimmed = url.trim();
+  if (!trimmed || trimmed === "Not Available" || trimmed === "—") return "";
+  try {
+    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    return new URL(withProto).hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+
+export interface RankedLeadEmails {
+  primaryEmail: string | null;
+  additionalEmails: string[];
+  allEmails: string[];
+  emailType: "personal" | "role" | "generic" | null;
+}
+
+/**
+ * Validates, deduplicates (case-insensitive), and ranks emails extracted for a lead so the
+ * strongest outreach candidate becomes primary while preserving secondary addresses.
+ */
+export function normalizeAndRankLeadEmails(input: {
+  emails?: Array<string | null | undefined>;
+  founderEmails?: Array<string | null | undefined>;
+  companyEmails?: Array<string | null | undefined>;
+  managerEmails?: Array<string | null | undefined>;
+  website?: string | null;
+}): RankedLeadEmails {
+  const siteHost = extractDomainHostname(input.website);
+  const founderSet = new Set<string>();
+  const managerSet = new Set<string>();
+
+  for (const raw of input.founderEmails || []) {
+    const clean = cleanExtractedEmail(raw || "");
+    if (clean) founderSet.add(clean);
+  }
+  for (const raw of input.managerEmails || []) {
+    const clean = cleanExtractedEmail(raw || "");
+    if (clean) managerSet.add(clean);
+  }
+
+  // Dedupe preserving first-seen order across all inputs
+  const uniqueList: string[] = [];
+  const seen = new Set<string>();
+  const combinedRaw = [
+    ...(input.founderEmails || []),
+    ...(input.companyEmails || []),
+    ...(input.managerEmails || []),
+    ...(input.emails || []),
+  ];
+
+  for (const raw of combinedRaw) {
+    const clean = cleanExtractedEmail(raw || "");
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    uniqueList.push(clean);
+  }
+
+  if (uniqueList.length === 0) {
+    return {
+      primaryEmail: null,
+      additionalEmails: [],
+      allEmails: [],
+      emailType: null,
+    };
+  }
+
+  const scoreEmail = (email: string): number => {
+    const [local, domain] = email.split("@");
+    let score = 0;
+
+    if (siteHost && (domain === siteHost || domain.endsWith(`.${siteHost}`))) {
+      score += 100;
+    }
+
+    if (AUTOMATED_LOCAL_PREFIXES.some((p) => local === p || local.startsWith(`${p}+`) || local.startsWith(`${p}.`))) {
+      score -= 200;
+      return score;
+    }
+
+    if (founderSet.has(email)) {
+      score += 45;
+    } else if (PREFERRED_CONTACT_LOCALS.some((p) => local === p || local.startsWith(`${p}.`))) {
+      score += 32;
+    } else if (BUSINESS_ROLE_LOCALS.some((p) => local === p || local.startsWith(`${p}.`))) {
+      score += 22;
+    } else if (managerSet.has(email)) {
+      score += 20;
+    } else if (categorizeEmail(email) === "personal") {
+      score += 38;
+    } else {
+      score += 12;
+    }
+
+    return score;
+  };
+
+  const indexed = uniqueList.map((email, index) => ({ email, index, score: scoreEmail(email) }));
+  indexed.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index));
+
+  const ranked = indexed.map((item) => item.email);
+  const primaryEmail = ranked[0] || null;
+  const additionalEmails = ranked.slice(1);
+
+  return {
+    primaryEmail,
+    additionalEmails,
+    allEmails: ranked,
+    emailType: primaryEmail ? categorizeEmail(primaryEmail) : null,
+  };
 }
 
 const EMAIL_REGEX = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,24}\b/gi;
@@ -1109,10 +1280,12 @@ export async function scrapeFullCompanyProfile(
         const managerLastName = cleanManager ? cleanManager.split(/\s+/).slice(-1)[0].toLowerCase() : "";
 
         const ROLE_EMAIL_PREFIXES = [
-          "info", "contact", "support", "help", "sales", "billing", "office", "admin",
-          "service", "services", "marketing", "hello", "mail", "team", "general", "inquiries",
-          "enquiry", "enquiries", "discounts", "discount", "additional", "resource", "resources",
-          "careers", "jobs", "press", "media", "privacy", "feedback", "quotes", "claims", "frontdesk", "reception"
+          ...PREFERRED_CONTACT_LOCALS,
+          ...BUSINESS_ROLE_LOCALS,
+          ...AUTOMATED_LOCAL_PREFIXES,
+          "service", "services", "mail", "general",
+          "enquiry", "discounts", "discount", "additional", "resource", "resources",
+          "feedback", "quotes", "claims", "frontdesk", "reception",
         ];
 
         for (const em of pageEmails) {
@@ -1423,25 +1596,20 @@ export async function scrapeFullCompanyProfile(
     return matchesName && (lowerS.includes("/in/") || lowerS.includes("twitter.com") || lowerS.includes("x.com"));
   });
 
-  // If company emails is empty, promote primary founder or manager email so contact channels are available
-  if (compEmails.size === 0) {
-    if (founderEmails.size > 0) {
-      compEmails.add(Array.from(founderEmails)[0]);
-    } else if (managerEmails.size > 0) {
-      compEmails.add(Array.from(managerEmails)[0]);
-    }
-  }
-
-  // Sort company emails so official domain emails appear first
-  const sortedCompEmails = Array.from(compEmails).sort((a, b) => {
-    const aMatches = baseHostname && a.endsWith(`@${baseHostname}`) ? -1 : 1;
-    const bMatches = baseHostname && b.endsWith(`@${baseHostname}`) ? -1 : 1;
-    return aMatches - bMatches;
+  // Validate, dedupe, and rank extracted emails so official/best email appears first
+  const rankedEmails = normalizeAndRankLeadEmails({
+    founderEmails: Array.from(founderEmails),
+    companyEmails: Array.from(compEmails),
+    managerEmails: Array.from(managerEmails),
+    website: websiteUrl,
   });
+
+  const cleanList = (list: string[]) =>
+    Array.from(new Set(list.map((e) => cleanExtractedEmail(e)).filter((e): e is string => Boolean(e))));
 
   return {
     company_name: initialCompany?.name || "Business",
-    company_emails: sortedCompEmails.slice(0, 10),
+    company_emails: rankedEmails.allEmails.slice(0, 10),
     company_phones: Array.from(phoneMap.values()).slice(0, 5),
     company_website: websiteUrl || "Not Available",
     company_facebook: fbUrl,
@@ -1453,12 +1621,12 @@ export async function scrapeFullCompanyProfile(
     company_location: initialCompany?.location || "Not Available",
 
     founder_name: founderName,
-    founder_emails: Array.from(founderEmails),
+    founder_emails: cleanList(Array.from(founderEmails)),
     founder_phones: Array.from(founderPhonesMap.values()),
     founder_socials: cleanFounderSocials.length > 0 ? cleanFounderSocials : Array.from(founderSocials),
 
     manager_name: managerName,
-    manager_emails: Array.from(managerEmails),
+    manager_emails: cleanList(Array.from(managerEmails)),
     manager_phones: Array.from(managerPhonesMap.values()),
     manager_socials: cleanManagerSocials.length > 0 ? cleanManagerSocials : Array.from(managerSocials),
   };

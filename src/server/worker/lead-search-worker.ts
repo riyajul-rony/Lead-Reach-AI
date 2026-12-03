@@ -8,7 +8,7 @@ import { searchMetaAdsApify } from "@/server/providers/leads/apify/meta-ads.adap
 import { searchB2BLeadsApify } from "@/server/providers/leads/apify/b2b-leads.adapter";
 import { parseGoogleMapsLines } from "@/server/providers/leads/apify/line-parser";
 import { filterDuplicateLeads } from "@/server/providers/leads/dedupe";
-import { scrapeFullCompanyProfile, formatSocialUrl } from "@/server/providers/leads/enrichment";
+import { scrapeFullCompanyProfile, formatSocialUrl, normalizeAndRankLeadEmails } from "@/server/providers/leads/enrichment";
 import { normalizeIanaTimezone } from "@/server/email/timezone";
 import { trackUsageIncrement } from "@/server/billing/usage-tracker";
 import { TrialExpiredError, getTrialStatus } from "@/server/billing/trial";
@@ -443,18 +443,14 @@ export async function executeLeadSearch(
       where: { id: searchId },
       data: {
         progress_pct: 92,
-        current_step: "Saving verified leads to tenant database",
+        current_step: "Saving extracted leads to tenant database",
       },
     });
 
     const savedLeads: any[] = [];
     for (const { raw, profile, dedupeKey } of enrichedResults) {
-      let email: string | undefined;
-      let emailType: any = "generic";
-      let emailStatus: any = "unknown";
       let founderEmail: string | undefined;
       let managerEmail: string | undefined;
-      let companyEmail: string | undefined;
       let facebookUrl: string | undefined = raw.facebookUrl;
       let instagramUrl: string | undefined = raw.instagramUrl;
       let linkedinUrl: string | undefined = raw.linkedinUrl;
@@ -462,24 +458,32 @@ export async function executeLeadSearch(
       const finalWebsite = profile?.company_website || raw.website || undefined;
 
       if (profile) {
-        companyEmail = profile.company_emails?.[0];
         founderEmail = profile.founder_emails?.[0];
         managerEmail = profile.manager_emails?.[0];
-        email = founderEmail || companyEmail || managerEmail;
         if (profile.company_facebook) facebookUrl = formatSocialUrl(profile.company_facebook, "facebook");
         if (profile.company_instagram) instagramUrl = formatSocialUrl(profile.company_instagram, "instagram");
         if (profile.company_linkedin) linkedinUrl = formatSocialUrl(profile.company_linkedin, "linkedin");
       }
 
-      if (!email && raw.email) {
-        email = raw.email;
-        companyEmail = companyEmail || raw.email;
-      }
+      const ranked = normalizeAndRankLeadEmails({
+        founderEmails: profile?.founder_emails,
+        companyEmails: profile?.company_emails,
+        managerEmails: profile?.manager_emails,
+        emails: [raw.email],
+        website: finalWebsite,
+      });
 
-      if (email) {
-        emailType = "role";
-        emailStatus = "valid";
-      }
+      const email = ranked.primaryEmail || undefined;
+      const emailType = ranked.emailType;
+      // Website-scraped and unverified emails must not be marked "valid" without real verification
+      const emailStatus: any = email ? "unknown" : null;
+      const foundViaWebScrape = Boolean(
+        profile &&
+          ((profile.company_emails?.length || 0) > 0 ||
+            (profile.founder_emails?.length || 0) > 0 ||
+            (profile.manager_emails?.length || 0) > 0)
+      );
+      const emailSource = email ? (foundViaWebScrape ? "web_scrape" : source) : null;
 
       try {
         const lead = await db.leads.create({
@@ -489,8 +493,10 @@ export async function executeLeadSearch(
             dedupe_key: dedupeKey,
             company_name: raw.companyName,
             email: email || null,
+            additional_emails: ranked.additionalEmails,
             email_type: email ? emailType : null,
             email_status: email ? emailStatus : null,
+            email_source: emailSource,
             phone: raw.phoneE164 || null,
             phone_raw: raw.phoneRaw || null,
             website: finalWebsite || null,
@@ -516,7 +522,9 @@ export async function executeLeadSearch(
               manager_email: managerEmail || raw.extra?.manager_email || null,
               manager_phones: profile?.manager_phones || raw.extra?.manager_phones || [],
               manager_socials: profile?.manager_socials || raw.extra?.manager_socials || [],
-              company_email: companyEmail || null,
+              company_email: email || null,
+              company_emails: ranked.allEmails,
+              email_source: emailSource,
               profile,
             },
             status: "new",

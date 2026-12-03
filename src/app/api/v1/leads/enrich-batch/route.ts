@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/server/auth/session";
 import { db } from "@/server/db";
-import { scrapeFullCompanyProfile, categorizeEmail, formatSocialUrl } from "@/server/providers/leads/enrichment";
+import { scrapeFullCompanyProfile } from "@/server/providers/leads/enrichment";
 import { resolveOfficialWebsite } from "@/server/providers/leads/google-maps";
+import { persistEnrichedLead } from "@/server/providers/leads/lead-persistence";
 import { assertTrialActive, isTrialExpiredError } from "@/server/billing/trial";
 import { trialExpiredJsonResponse } from "@/server/billing/trial-response";
 
@@ -97,52 +98,14 @@ export async function POST(req: NextRequest) {
 
           if (!profile) return lead;
 
-          const companyEmail = profile.company_emails?.[0];
-          const founderEmail = profile.founder_emails?.[0];
-          const managerEmail = profile.manager_emails?.[0];
-          const bestEmail = founderEmail || companyEmail || managerEmail || lead.email;
+          const updated = await persistEnrichedLead(lead, profile, {
+            emailSource: "web_scrape",
+            websiteFallback: website,
+          });
 
-          const emailType = bestEmail ? categorizeEmail(bestEmail) : lead.email_type;
-          const emailStatus = bestEmail ? "valid" : lead.email_status;
-
-          const bestPhone = profile.company_phones?.[0] || lead.phone || lead.phone_raw;
-          const fb = formatSocialUrl(profile.company_facebook || lead.facebook_url, "facebook");
-          const ig = formatSocialUrl(profile.company_instagram || lead.instagram_url, "instagram");
-          const li = formatSocialUrl(profile.company_linkedin || lead.linkedin_url, "linkedin");
-
-          if (!lead.email && bestEmail) {
+          if (!lead.email && updated?.email) {
             enrichedCount++;
           }
-
-          const updated = await db.leads.update({
-            where: { id: lead.id },
-            data: {
-              website: profile.company_website || website,
-              email: bestEmail,
-              email_type: emailType,
-              email_status: emailStatus,
-              phone: bestPhone,
-              facebook_url: fb,
-              instagram_url: ig,
-              linkedin_url: li,
-              extra: {
-                ...(lead.extra || {}),
-                founder_name: profile.founder_name || lead.extra?.founder_name,
-                founder_email: founderEmail || lead.extra?.founder_email,
-                founder_phones: profile.founder_phones?.length ? profile.founder_phones : lead.extra?.founder_phones,
-                founder_socials: profile.founder_socials?.length ? profile.founder_socials : lead.extra?.founder_socials,
-                manager_name: profile.manager_name || lead.extra?.manager_name,
-                manager_email: managerEmail || lead.extra?.manager_email,
-                manager_phones: profile.manager_phones?.length ? profile.manager_phones : lead.extra?.manager_phones,
-                manager_socials: profile.manager_socials?.length ? profile.manager_socials : lead.extra?.manager_socials,
-                company_email: companyEmail,
-                twitter_url: profile.company_twitter || lead.extra?.twitter_url,
-                tiktok_url: profile.company_tiktok || lead.extra?.tiktok_url,
-                youtube_url: profile.company_youtube || lead.extra?.youtube_url,
-                profile,
-              },
-            },
-          });
 
           return updated || lead;
         } catch {

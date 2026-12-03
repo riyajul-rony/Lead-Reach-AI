@@ -15,6 +15,8 @@ import { Pagination } from "@/components/pagination";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
+export const dynamic = "force-dynamic";
+
 export const metadata = {
   title: "Search Results — Lead Reach AI",
 };
@@ -52,12 +54,21 @@ export default async function SearchRunDetailPage({
         company_name: true,
         email: true,
         email_type: true,
+        email_status: true,
+        email_source: true,
+        additional_emails: true,
         phone: true,
         phone_raw: true,
         website: true,
         rating: true,
+        reviews_count: true,
         city: true,
         address: true,
+        source: true,
+        facebook_url: true,
+        instagram_url: true,
+        linkedin_url: true,
+        extra: true,
         collected_at: true,
       },
     }),
@@ -158,13 +169,32 @@ export default async function SearchRunDetailPage({
                     <td className="py-2.5 px-3 font-medium text-fg">{l.company_name}</td>
                     <td className="py-2.5 px-3">
                       {l.email ? (
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-mono text-fg">{l.email}</span>
+                          {Array.isArray(l.additional_emails) && l.additional_emails.length > 0 && (
+                            <span
+                              className="text-[10px] px-1.5 py-0.2 rounded border border-border bg-bgSubtle text-muted font-mono"
+                              title={l.additional_emails.join(", ")}
+                            >
+                              +{l.additional_emails.length}
+                            </span>
+                          )}
                           {l.email_type && (
                             <Badge variant="neutral" size="sm" className="text-[10px] py-0 px-1">
                               {l.email_type}
                             </Badge>
                           )}
+                          <Badge
+                            variant={l.email_status === "valid" ? "success" : "neutral"}
+                            size="sm"
+                            className="text-[10px] py-0 px-1"
+                          >
+                            {l.email_status === "valid"
+                              ? "verified"
+                              : l.email_source === "web_scrape"
+                                ? "website · unverified"
+                                : "unverified"}
+                          </Badge>
                         </div>
                       ) : (
                         <span className="text-subtle italic">None</span>

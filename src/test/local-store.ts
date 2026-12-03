@@ -758,6 +758,8 @@ export const localDevStore = {
       id: item.id || `lead-${Math.random().toString(36).slice(2, 10)}`,
       collected_at: new Date().toISOString(),
       status: item.status || "new",
+      email_source: item.email_source ?? null,
+      additional_emails: Array.isArray(item.additional_emails) ? item.additional_emails : [],
       ...item,
     };
     store.leads.unshift(newLead);

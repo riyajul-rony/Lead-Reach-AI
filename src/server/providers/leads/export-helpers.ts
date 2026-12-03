@@ -155,11 +155,39 @@ export function formatLeadRowForExport(l: any): (string | number | undefined | n
     .map((dm: any) => `${dm.name} (${dm.title})${dm.profileUrl ? ` - ${dm.profileUrl}` : ""}`)
     .join("; ");
 
+  // Collect all company emails (DB primary + secondary + formatted array) and dedupe case-insensitively
+  const rawEmailCandidates: Array<string | null | undefined> = [
+    ...(Array.isArray(l.company_emails) ? l.company_emails : []),
+    l.email,
+    ...(Array.isArray(l.additional_emails) ? l.additional_emails : []),
+    l.extra?.company_email,
+    ...(Array.isArray(l.extra?.company_emails) ? l.extra.company_emails : []),
+    ...(Array.isArray(l.extra?.profile?.company_emails) ? l.extra.profile.company_emails : []),
+  ];
+  const seenEmails = new Set<string>();
+  const mergedCompanyEmails: string[] = [];
+  for (const candidate of rawEmailCandidates) {
+    if (typeof candidate !== "string") continue;
+    const clean = candidate.trim().toLowerCase();
+    if (!clean || !clean.includes("@") || seenEmails.has(clean)) continue;
+    seenEmails.add(clean);
+    mergedCompanyEmails.push(clean);
+  }
+
+  const rawPhones: Array<string | null | undefined> = [
+    ...(Array.isArray(l.company_phones) ? l.company_phones : []),
+    l.phone,
+    l.phone_raw,
+  ];
+  const mergedCompanyPhones = Array.from(
+    new Set(rawPhones.map((p) => (typeof p === "string" ? p.trim() : "")).filter(Boolean))
+  );
+
   return [
     // 1-10 Company Info
     l.company_name || l.companyName,
-    l.company_emails || (l.email ? [l.email] : []),
-    l.company_phones || (l.phone ? [l.phone] : []),
+    mergedCompanyEmails,
+    mergedCompanyPhones,
     l.company_website || l.website,
     l.company_facebook || l.facebook_url,
     l.company_instagram || l.instagram_url,
