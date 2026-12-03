@@ -4,6 +4,7 @@ import { getSessionUser } from "@/server/auth/session";
 import { db, scoped } from "@/server/db";
 import { validateAndNormalizeRecipients, ColumnMapping } from "@/server/email/recipient-importer";
 import { normalizePersonName } from "@/lib/person-name";
+import { isAssistantSupportContact, orderDecisionMakersByPrimaryPriority } from "@/lib/seniority-classifier";
 import { z } from "zod";
 
 const LEAD_VALIDATE_SELECT = {
@@ -92,16 +93,49 @@ export async function POST(req: NextRequest) {
         if (typeof val !== "string") return "";
         return isLinkedIn ? normalizePersonName(val) : val;
       };
+
+      let selectedEmail = l.email || "";
+      let selectedFirstName = normalizeIfLinkedIn(extra.first_name);
+      let selectedLastName = normalizeIfLinkedIn(extra.last_name);
+      let selectedFullName =
+        normalizeIfLinkedIn(extra.full_name) ||
+        normalizeIfLinkedIn(extra.founder_name) ||
+        normalizeIfLinkedIn(extra.manager_name) ||
+        "";
+      let selectedJobTitle = typeof extra.job_title === "string" ? extra.job_title : "";
+
+      // Never pick an Assistant / Support lead as primary outreach contact if a non-assistant
+      // decision maker with a valid email exists in the same company record.
+      if (isLinkedIn && Array.isArray(extra.decision_makers) && extra.decision_makers.length > 1) {
+        const currentIsAssistant = isAssistantSupportContact(
+          selectedJobTitle || extra.decision_makers[0]?.title,
+          typeof extra.seniority === "string" ? extra.seniority : undefined
+        );
+        if (currentIsAssistant) {
+          const ordered = orderDecisionMakersByPrimaryPriority(extra.decision_makers as any[]);
+          const preferred = ordered.find(
+            (dm: any) =>
+              dm &&
+              typeof dm.email === "string" &&
+              dm.email.trim().length > 0 &&
+              !isAssistantSupportContact(dm.title, dm.seniority)
+          );
+          if (preferred) {
+            selectedEmail = preferred.email!.trim();
+            selectedFirstName = "";
+            selectedLastName = "";
+            selectedFullName = normalizeIfLinkedIn(preferred.name);
+            selectedJobTitle = typeof preferred.title === "string" ? preferred.title : selectedJobTitle;
+          }
+        }
+      }
+
       return {
-        email: l.email || "",
-        first_name: normalizeIfLinkedIn(extra.first_name),
-        last_name: normalizeIfLinkedIn(extra.last_name),
-        full_name:
-          normalizeIfLinkedIn(extra.full_name) ||
-          normalizeIfLinkedIn(extra.founder_name) ||
-          normalizeIfLinkedIn(extra.manager_name) ||
-          "",
-        job_title: typeof extra.job_title === "string" ? extra.job_title : "",
+        email: selectedEmail,
+        first_name: selectedFirstName,
+        last_name: selectedLastName,
+        full_name: selectedFullName,
+        job_title: selectedJobTitle,
         company: l.company_name || "",
         website: l.website || "",
         phone: l.phone || l.phone_raw || "",

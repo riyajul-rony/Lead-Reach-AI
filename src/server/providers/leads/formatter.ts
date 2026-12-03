@@ -2,6 +2,10 @@ import { formatSocialUrl, normalizeAndRankLeadEmails } from "./enrichment";
 import { normalizeMetaAdStartDateIso } from "@/lib/meta-ads-date";
 import { cleanMetaAdUrl, hasUnresolvedTemplatePlaceholder } from "@/lib/meta-ads-url";
 import { normalizePersonName } from "@/lib/person-name";
+import {
+  classifyLeadSeniority,
+  orderDecisionMakersByPrimaryPriority,
+} from "@/lib/seniority-classifier";
 
 /**
  * Standardizes raw database lead records into the 18-attribute comprehensive structure
@@ -95,6 +99,38 @@ export function formatLeadRecord(r: any, locationHint = "") {
       ? cleanedMetaWebsite?.cleanUrl
       : rawWebsite;
 
+  const formattedDecisionMakers = Array.isArray(r.extra?.decision_makers)
+    ? (isLinkedInLead
+        ? orderDecisionMakersByPrimaryPriority(
+            r.extra.decision_makers.map((dm: any) =>
+              dm && typeof dm === "object"
+                ? {
+                    ...dm,
+                    name: dm.name ? normalizePersonName(dm.name) : dm.name,
+                    seniority: classifyLeadSeniority(dm.title, dm.seniority),
+                  }
+                : dm
+            )
+          )
+        : r.extra.decision_makers)
+    : [];
+
+  const resolvedSeniority = isLinkedInLead
+    ? classifyLeadSeniority(
+        formattedDecisionMakers[0]?.title || r.extra?.job_title,
+        formattedDecisionMakers[0]?.seniority || r.extra?.seniority
+      )
+    : r.extra?.seniority;
+
+  const formattedExtra =
+    r.extra && typeof r.extra === "object" && isLinkedInLead
+      ? {
+          ...r.extra,
+          seniority: resolvedSeniority,
+          decision_makers: formattedDecisionMakers,
+        }
+      : r.extra || undefined;
+
   return {
     id: r.id || undefined,
     search_id: r.search_id || undefined,
@@ -145,15 +181,9 @@ export function formatLeadRecord(r: any, locationHint = "") {
     start_date: normalizeMetaAdStartDateIso(
       r.extra?.start_date || r.extra?.first_seen_date || r.extra?.ads?.[0]?.startDate
     ),
-    decision_makers: Array.isArray(r.extra?.decision_makers)
-      ? r.extra.decision_makers.map((dm: any) =>
-          dm && typeof dm === "object" && isLinkedInLead && dm.name
-            ? { ...dm, name: normalizePersonName(dm.name) }
-            : dm
-        )
-      : [],
+    decision_makers: formattedDecisionMakers,
     company_size: r.extra?.company_size || undefined,
     industry: r.extra?.industry || r.business_type || undefined,
-    extra: r.extra || undefined,
+    extra: formattedExtra,
   };
 }

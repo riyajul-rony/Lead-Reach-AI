@@ -13,6 +13,7 @@ import { normalizeIanaTimezone } from "@/server/email/timezone";
 import { trackUsageIncrement } from "@/server/billing/usage-tracker";
 import { TrialExpiredError, getTrialStatus } from "@/server/billing/trial";
 import { normalizePersonName } from "@/lib/person-name";
+import { classifyLeadSeniority, orderDecisionMakersByPrimaryPriority } from "@/lib/seniority-classifier";
 import type { RawLead } from "@/server/providers/leads/types";
 
 /**
@@ -502,12 +503,25 @@ export async function executeLeadSearch(
           : rawManagerName;
       const normalizedDecisionMakers =
         source === "linkedin" && Array.isArray(raw.extra?.decision_makers)
-          ? raw.extra.decision_makers.map((dm: any) =>
-              dm && typeof dm === "object"
-                ? { ...dm, name: dm.name ? normalizePersonName(dm.name) : dm.name }
-                : dm
+          ? orderDecisionMakersByPrimaryPriority(
+              raw.extra.decision_makers.map((dm: any) =>
+                dm && typeof dm === "object"
+                  ? {
+                      ...dm,
+                      name: dm.name ? normalizePersonName(dm.name) : dm.name,
+                      seniority: classifyLeadSeniority(dm.title, dm.seniority),
+                    }
+                  : dm
+              )
             )
           : raw.extra?.decision_makers;
+      const computedLinkedInSeniority =
+        source === "linkedin"
+          ? classifyLeadSeniority(
+              normalizedDecisionMakers?.[0]?.title || raw.extra?.job_title,
+              normalizedDecisionMakers?.[0]?.seniority || raw.extra?.seniority
+            )
+          : undefined;
 
       try {
         const lead = await db.leads.create({
@@ -539,6 +553,7 @@ export async function executeLeadSearch(
             extra: {
               ...(raw.extra || {}),
               ...(normalizedDecisionMakers ? { decision_makers: normalizedDecisionMakers } : {}),
+              ...(computedLinkedInSeniority ? { seniority: computedLinkedInSeniority } : {}),
               founder_name: normalizedFounderName,
               founder_email: founderEmail || raw.extra?.founder_email || null,
               founder_phones: profile?.founder_phones || raw.extra?.founder_phones || [],

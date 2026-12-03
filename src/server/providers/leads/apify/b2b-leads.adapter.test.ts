@@ -252,5 +252,30 @@ describe("b2b-leads.adapter.ts (AgenticData Apollo Replacement)", () => {
         "John McDonald",
       ]);
     });
+
+    it("does not select Assistant / Support as primary contact when another decision maker exists in the same company", () => {
+      const grouped = groupPersonLeadsByCompany([
+        {
+          full_name: "Suzanne Clements",
+          title: "assistant to chairman",
+          company: "Chairman Holdings",
+          website: "chairman.io",
+          email: "suzanne@chairman.io",
+        },
+        {
+          full_name: "Marcus Sterling",
+          title: "Chief of Staff",
+          company: "Chairman Holdings",
+          website: "chairman.io",
+          email: "marcus@chairman.io",
+        },
+      ]);
+
+      expect(grouped).toHaveLength(1);
+      expect(grouped[0].decision_makers[0].name).toBe("Marcus Sterling");
+      expect(grouped[0].decision_makers[0].seniority).toBe("Director / Senior Leadership");
+      expect(grouped[0].decision_makers[1].name).toBe("Suzanne Clements");
+      expect(grouped[0].decision_makers[1].seniority).toBe("Assistant / Support");
+    });
   });
 });

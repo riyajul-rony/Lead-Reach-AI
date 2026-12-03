@@ -42,6 +42,7 @@ import {
 } from "@/lib/meta-ads-date";
 import { cleanMetaAdUrl } from "@/lib/meta-ads-url";
 import { normalizePersonName } from "@/lib/person-name";
+import { classifyLeadSeniority } from "@/lib/seniority-classifier";
 
 function GoogleSheetsIcon({ className = "w-4 h-4" }: { className?: string }) {
   return (
@@ -431,21 +432,22 @@ export function LiveLeadsFinder({
     if (isLinkedIn) {
       if (linkedinFilterSeniority !== "all") {
         result = result.filter((l) => {
-          const sen = (l.extra?.seniority || "").toLowerCase();
+          const senRaw = l.extra?.seniority || "";
           const dms = (l.decision_makers || l.extra?.decision_makers || []);
-          const role = (l.extra?.job_title || dms[0]?.title || "").toLowerCase();
+          const role = l.extra?.job_title || dms[0]?.title || "";
+          const classified = classifyLeadSeniority(role, senRaw);
           if (linkedinFilterSeniority === "cxo") {
-            return sen === "cxo" || role.includes("founder") || role.includes("ceo") || role.includes("owner") || role.includes("chief") || role.includes("president");
+            return classified === "Founder/CXO";
           } else if (linkedinFilterSeniority === "vp") {
-            return sen === "vp" || role.includes("vp") || role.includes("vice president");
+            return classified === "VP";
           } else if (linkedinFilterSeniority === "director") {
-            return sen === "director" || role.includes("director") || role.includes("head");
+            return classified === "Director / Senior Leadership";
           } else if (linkedinFilterSeniority === "manager") {
-            return sen === "manager" || role.includes("manager") || role.includes("lead");
+            return classified === "Manager";
           } else if (linkedinFilterSeniority === "staff") {
-            return sen === "staff" || (!role.includes("manager") && !role.includes("director") && !role.includes("vp") && !role.includes("chief") && !role.includes("founder"));
+            return classified === "Senior" || classified === "Entry / Associate";
           }
-          return sen === linkedinFilterSeniority;
+          return classified.toLowerCase() === linkedinFilterSeniority.toLowerCase();
         });
       }
 
@@ -2983,7 +2985,10 @@ export function LiveLeadsFinder({
                     const rawPersonName = l.founder_name || l.decision_makers?.[0]?.name || "Decision Maker";
                     const personName = normalizePersonName(rawPersonName) || "Decision Maker";
                     const jobTitle = l.extra?.job_title || l.decision_makers?.[0]?.title || "Executive";
-                    const seniority = l.extra?.seniority || "Founder/CXO";
+                    const seniority = classifyLeadSeniority(
+                      l.extra?.job_title || l.decision_makers?.[0]?.title,
+                      l.extra?.seniority
+                    );
                     const linkedinUrl = l.extra?.linkedin_profile_url || l.decision_makers?.[0]?.profileUrl;
                     const companyLinkedin = l.company_linkedin || l.extra?.company_linkedin_url;
 
@@ -3918,7 +3923,10 @@ export function LiveLeadsFinder({
                       LinkedIn B2B Lead Profile
                     </span>
                     <span className="badge border-brand/40 text-brand bg-brand/10 text-[10px] px-2 py-0.5 font-semibold capitalize">
-                      {selectedLead.extra?.seniority || "Founder/CXO"}
+                      {classifyLeadSeniority(
+                        selectedLead.extra?.job_title || selectedLead.decision_makers?.[0]?.title,
+                        selectedLead.extra?.seniority
+                      )}
                     </span>
                     {(selectedLead.company_size || selectedLead.extra?.company_size) && (
                       <span className="badge border-border text-muted text-[10px] px-2 py-0.5 font-mono">
@@ -4028,7 +4036,10 @@ export function LiveLeadsFinder({
                   <div>
                     <span className="text-muted block text-[11px] mb-1">Seniority Level</span>
                     <span className="badge border-brand/40 text-brand bg-brand/10 text-[10px] px-2 py-0.5 font-semibold capitalize">
-                      {selectedLead.extra?.seniority || "Founder/CXO"}
+                      {classifyLeadSeniority(
+                        selectedLead.extra?.job_title || selectedLead.decision_makers?.[0]?.title,
+                        selectedLead.extra?.seniority
+                      )}
                     </span>
                   </div>
                 </div>
