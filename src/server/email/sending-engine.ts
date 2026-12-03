@@ -884,7 +884,7 @@ export async function sendSingleRecipientEmail(recipientId: string) {
         generated_subject: finalSubject,
         generated_body: finalBody,
         thread_message_id: recipient.thread_message_id || messageId,
-        current_step: currentStep + 1,
+        current_step: currentStep,
         next_followup_at: nextFollowupAt,
         attempts: (recipient.attempts || 0) + 1,
         error: null,

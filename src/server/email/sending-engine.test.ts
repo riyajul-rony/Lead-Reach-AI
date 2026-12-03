@@ -346,7 +346,7 @@ describe("Phase 5: Sending Engine & BullMQ Scheduler", () => {
       expect(updatedRecipient?.status).toBe("sent");
       expect(updatedRecipient?.sent_at).toBeDefined();
       expect(updatedRecipient?.thread_message_id).toBeDefined();
-      expect(updatedRecipient?.current_step).toBe(1);
+      expect(updatedRecipient?.current_step).toBe(0);
     });
 
     it("aborts send and marks unsubscribed when recipient is in suppression list", async () => {
