@@ -3,6 +3,11 @@ import { getApifySettings } from "./config";
 import { withApifyKeyPool } from "./pool-service";
 import type { RawLead } from "../types";
 import { logger } from "@/server/logger";
+import {
+  computeMetaAdRunningDays,
+  normalizeMetaAdStartDateIso,
+  parseMetaAdStartDate,
+} from "@/lib/meta-ads-date";
 
 export interface MetaAdsSearchOptions {
   keyword: string;
@@ -525,7 +530,8 @@ export function groupAdsByAdvertiser(
 
     const platforms = rawPlatforms.map((p) => String(p).toLowerCase());
 
-    const startDate = ad.start_date || ad.startDate || ad.adDeliveryStartTime || ad.creationDate;
+    const rawStartDate = ad.start_date ?? ad.startDate ?? ad.adDeliveryStartTime ?? ad.creationDate;
+    const startDate = normalizeMetaAdStartDateIso(rawStartDate);
     const endDate = ad.end_date || ad.endDate || ad.adDeliveryStopTime;
     const adId = String(
       ad.ad_archive_id ||
@@ -575,9 +581,7 @@ export function groupAdsByAdvertiser(
         ? `https://www.facebook.com/ads/library/?active_status=${activeOnly ? "active" : "all"}&ad_type=all&country=${country}&view_all_page_id=${pageId}&search_type=page`
         : buildMetaAdsLibraryUrl(pageName, country, activeOnly);
 
-      const days = startDate
-        ? Math.max(0, Math.floor((Date.now() - new Date(startDate).getTime()) / (1000 * 60 * 60 * 24)))
-        : undefined;
+      const days = computeMetaAdRunningDays(startDate);
 
       map.set(key, {
         pageId: pageId || `meta_${Math.random().toString(36).slice(2, 9)}`,
@@ -635,12 +639,11 @@ export function groupAdsByAdvertiser(
           existing.platforms.push(p);
         }
       }
-      if (startDate && (!existing.firstSeenDate || new Date(startDate) < new Date(existing.firstSeenDate))) {
-        existing.firstSeenDate = startDate;
-        existing.runningDays = Math.max(
-          0,
-          Math.floor((Date.now() - new Date(startDate).getTime()) / (1000 * 60 * 60 * 24))
-        );
+      const parsedStart = parseMetaAdStartDate(startDate);
+      const existingFirst = parseMetaAdStartDate(existing.firstSeenDate);
+      if (parsedStart && (!existingFirst || parsedStart.getTime() < existingFirst.getTime())) {
+        existing.firstSeenDate = parsedStart.toISOString();
+        existing.runningDays = computeMetaAdRunningDays(parsedStart);
       }
       if (isAdActive) {
         existing.isActive = true;

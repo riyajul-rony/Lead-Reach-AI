@@ -35,6 +35,11 @@ import {
   generateHtmlTableContent,
   formatLeadRowForExport,
 } from "@/server/providers/leads/export-helpers";
+import {
+  formatMetaAdStartDate,
+  resolveLeadRunningDays,
+  resolveLeadStartDateRaw,
+} from "@/lib/meta-ads-date";
 
 function GoogleSheetsIcon({ className = "w-4 h-4" }: { className?: string }) {
   return (
@@ -403,7 +408,7 @@ export function LiveLeadsFinder({
         result = result.filter((l) => l.extra?.is_active !== false);
       }
       if (metaFilterMinDays > 0) {
-        result = result.filter((l) => (l.extra?.running_days || 0) >= metaFilterMinDays);
+        result = result.filter((l) => (resolveLeadRunningDays(l) ?? 0) >= metaFilterMinDays);
       }
       if (metaFilterMinAds > 0) {
         result = result.filter((l) => (l.ad_count || l.extra?.ad_count || 1) >= metaFilterMinAds);
@@ -2854,11 +2859,18 @@ export function LiveLeadsFinder({
                               <Sparkles size={11} />
                               {l.ad_count || l.extra?.ad_count || 1} Total Ads
                             </span>
-                            {typeof l.extra?.running_days === "number" && (
-                              <span className="badge border-border text-muted text-[10px] px-1.5 py-0.5 font-mono">
-                                {l.extra.running_days}d running
-                              </span>
-                            )}
+                            {(() => {
+                              const runningDays = resolveLeadRunningDays(l);
+                              return runningDays !== undefined ? (
+                                <span className="badge border-border text-muted text-[10px] px-1.5 py-0.5 font-mono">
+                                  {runningDays}d running
+                                </span>
+                              ) : (
+                                <span className="badge border-border text-muted text-[10px] px-1.5 py-0.5 font-mono">
+                                  Started: Unknown
+                                </span>
+                              );
+                            })()}
                           </div>
                           <div className="flex items-center gap-1 flex-wrap pt-0.5">
                             {(l.platforms || l.extra?.platforms || ["facebook", "instagram"]).map((p: string, pIdx: number) => (
@@ -3392,11 +3404,9 @@ export function LiveLeadsFinder({
                                 ))}
                               </div>
                             )}
-                            {(l.start_date || l.extra?.start_date) && (
-                              <div className="text-[10px] text-muted">
-                                Started: {new Date(l.start_date || l.extra?.start_date).toLocaleDateString()}
-                              </div>
-                            )}
+                            <div className="text-[10px] text-muted">
+                              Started: {formatMetaAdStartDate(resolveLeadStartDateRaw(l))}
+                            </div>
                             {(l.ad_library_url || l.extra?.ad_library_url) && (
                               <div className="pt-0.5">
                                 <a
@@ -3589,11 +3599,18 @@ export function LiveLeadsFinder({
                         Inactive
                       </span>
                     )}
-                    {typeof selectedLead.extra?.running_days === "number" && (
-                      <span className="badge border-border text-muted text-[10px] px-2 py-0.5 font-mono">
-                        {selectedLead.extra.running_days} Days Running
-                      </span>
-                    )}
+                    {(() => {
+                      const drawerRunningDays = resolveLeadRunningDays(selectedLead);
+                      return drawerRunningDays !== undefined ? (
+                        <span className="badge border-border text-muted text-[10px] px-2 py-0.5 font-mono">
+                          {drawerRunningDays} Days Running
+                        </span>
+                      ) : (
+                        <span className="badge border-border text-muted text-[10px] px-2 py-0.5 font-mono">
+                          Started: Unknown
+                        </span>
+                      );
+                    })()}
                   </div>
 
                   <h3 className="text-xl font-bold text-fg mt-1 truncate">{selectedLead.company_name}</h3>
@@ -3763,11 +3780,9 @@ export function LiveLeadsFinder({
                                 {ad.mediaType}
                               </span>
                             )}
-                            {ad.startDate && (
-                              <span className="text-[10px] text-muted">
-                                Started: {new Date(ad.startDate).toLocaleDateString()}
-                              </span>
-                            )}
+                            <span className="text-[10px] text-muted">
+                              Started: {formatMetaAdStartDate(ad.startDate)}
+                            </span>
                           </div>
 
                           {ad.adLink && (
