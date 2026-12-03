@@ -987,7 +987,11 @@ export function LiveLeadsFinder({
                     : " — Please broaden your filters and try again.";
                   setStatusMessage(`No B2B leads matched these criteria${tip}`);
                 } else if (isMeta) {
-                  setStatusMessage("No active ads found in Meta Ad Library for this keyword. Try a different keyword.");
+                  setStatusMessage(
+                    searchMeta.current_step && searchMeta.current_step.includes("No relevant ads found")
+                      ? searchMeta.current_step
+                      : "No relevant ads found"
+                  );
                 } else {
                   setStatusMessage("No businesses found on Google Maps. Try a different keyword or location.");
                 }
@@ -2594,7 +2598,7 @@ export function LiveLeadsFinder({
                           ? "Querying B2B database & searching verified decision makers..."
                           : "Extracting leads from places and searching genuine data..."
                         : isMeta
-                          ? "No Meta advertisers found yet. Run an Ad Library search above."
+                          ? (statusMessage || "No Meta advertisers found yet. Run an Ad Library search above.")
                           : isLinkedIn
                           ? (statusMessage || "No B2B leads found yet. Run a LinkedIn B2B search above.")
                           : "No leads gathered yet. Run search above to extract genuine business records."

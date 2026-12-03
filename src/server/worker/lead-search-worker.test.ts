@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { db } from "@/server/db";
 
-const { mockIsApifyConfigured, mockSearchGmaps, mockTrackUsageIncrement, mockLoggerError } = vi.hoisted(() => ({
+const { mockIsApifyConfigured, mockSearchGmaps, mockSearchMetaAds, mockTrackUsageIncrement, mockLoggerError } = vi.hoisted(() => ({
   mockIsApifyConfigured: vi.fn(),
   mockSearchGmaps: vi.fn(),
+  mockSearchMetaAds: vi.fn(),
   mockTrackUsageIncrement: vi.fn(),
   mockLoggerError: vi.fn(),
 }));
@@ -15,6 +16,10 @@ vi.mock("@/server/providers/leads/apify/config", () => ({
 
 vi.mock("@/server/providers/leads/apify/google-maps.adapter", () => ({
   searchGoogleMapsApify: (...args: any[]) => mockSearchGmaps(...args),
+}));
+
+vi.mock("@/server/providers/leads/apify/meta-ads.adapter", () => ({
+  searchMetaAdsApify: (...args: any[]) => mockSearchMetaAds(...args),
 }));
 
 vi.mock("@/server/billing/usage-tracker", async (importOriginal) => {
@@ -141,5 +146,34 @@ describe("Phase 6c Item 3 (BUG-017): Lead Search Worker Atomic Claim, Stuck Reco
     expect(updatedStuck?.status).toBe("failed");
     expect(updatedStuck?.error).toContain("30 minutes");
     expect(updatedFresh?.status).toBe("running");
+  });
+
+  it("completes Meta Ads search with 'No relevant ads found' and deducts zero credits when all ads are filtered out", async () => {
+    const userId = uid("user-meta-empty");
+    const search = await db.lead_searches.create({
+      data: {
+        id: uid("search-meta-empty"),
+        user_id: userId,
+        source: "meta_ads",
+        provider_used: "apify",
+        params: { keyword: "Gym", country: "BD", max_results: 25, ad_status: "active" },
+        status: "queued",
+        started_at: new Date(),
+      },
+    });
+
+    mockSearchMetaAds.mockResolvedValue({
+      allLeads: [],
+      advertisers: [],
+      totalAdsScraped: 5,
+      runId: "run-meta-empty",
+    });
+
+    await executeLeadSearch(search.id);
+
+    const updated = await db.lead_searches.findUnique({ where: { id: search.id } });
+    expect(updated?.status).toBe("completed");
+    expect(updated?.current_step).toBe("No relevant ads found");
+    expect(mockTrackUsageIncrement).not.toHaveBeenCalled();
   });
 });

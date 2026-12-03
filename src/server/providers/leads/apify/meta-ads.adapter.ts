@@ -15,9 +15,12 @@ export interface MetaAdsSearchOptions {
 
 export interface MetaAdDetail {
   adId?: string;
+  headline?: string;
   adCopy?: string;
   ctaText?: string;
   landingUrl?: string;
+  rawLandingUrl?: string;
+  categories?: string[];
   startDate?: string;
   endDate?: string;
   platforms: string[];
@@ -34,6 +37,10 @@ export interface MetaAdsGroupedAdvertiser {
   ctaText?: string;
   landingUrl?: string;
   landingDomain?: string;
+  headlines?: string[];
+  categories?: string[];
+  ctaTexts?: string[];
+  rawLandingUrls?: string[];
   platforms: string[];
   firstSeenDate?: string;
   lastSeenDate?: string;
@@ -41,7 +48,332 @@ export interface MetaAdsGroupedAdvertiser {
   adLibraryUrl: string;
   facebookPageUrl: string;
   isActive?: boolean;
+  relevanceScore?: number;
   ads: MetaAdDetail[];
+}
+
+/**
+ * Minimum relevance score required for local-business Meta Ads queries.
+ * Body text alone never reaches this threshold.
+ */
+export const META_ADS_RELEVANCE_THRESHOLD = 30;
+
+const QUERY_STOPWORDS = new Set(["in", "for", "near", "at", "by", "of", "the", "and", "or", "with", "best", "top"]);
+
+const LOCAL_BUSINESS_SYNONYMS: Record<string, string[]> = {
+  gym: ["gym", "fitness", "workout", "crossfit", "barbell", "bodybuilding", "health club", "athletic", "training"],
+  fitness: ["fitness", "gym", "workout", "crossfit", "pilates", "yoga", "wellness"],
+  dentist: ["dentist", "dental", "orthodont", "smile", "tooth", "teeth", "implant"],
+  dental: ["dental", "dentist", "orthodont", "smile", "implant"],
+  salon: ["salon", "hair", "beauty", "barber", "stylist", "manicure", "pedicure", "spa"],
+  barber: ["barber", "barbershop", "haircut", "grooming", "fade", "salon"],
+  restaurant: ["restaurant", "dining", "bistro", "kitchen", "eatery", "grill", "food"],
+  cafe: ["cafe", "coffee", "espresso", "bakery", "roaster", "tea"],
+  coffee: ["coffee", "cafe", "espresso", "roaster", "latte", "bakery"],
+  bakery: ["bakery", "bake", "pastry", "cake", "bread", "patisserie"],
+  clinic: ["clinic", "medical", "health", "doctor", "care", "physio", "therapy"],
+  hospital: ["hospital", "medical", "clinic", "healthcare"],
+  pharmacy: ["pharmacy", "chemist", "medicine", "drugstore"],
+  spa: ["spa", "massage", "wellness", "facial", "aesthetic"],
+  yoga: ["yoga", "pilates", "meditation", "wellness", "studio"],
+  hotel: ["hotel", "resort", "inn", "hospitality", "lodging", "stay"],
+  realtor: ["realtor", "real estate", "property", "properties", "realty", "homes", "apartments"],
+  "real estate": ["real estate", "realtor", "realty", "property", "properties", "homes"],
+  plumber: ["plumbing", "plumber", "pipe", "drain", "hvac"],
+  electrician: ["electrician", "electrical", "wiring"],
+  mechanic: ["mechanic", "auto", "garage", "car repair", "motors"],
+  school: ["school", "academy", "tuition", "institute", "learning", "college"],
+  academy: ["academy", "school", "training", "institute", "coaching"],
+  coaching: ["coaching", "tutor", "academy", "prep", "training"],
+  lawyer: ["lawyer", "law", "attorney", "legal"],
+  accountant: ["accountant", "accounting", "tax", "cpa", "audit", "bookkeeping"],
+  photography: ["photography", "photographer", "studio", "portrait", "wedding"],
+  catering: ["catering", "caterer", "banquet", "events"],
+  cleaning: ["cleaning", "janitorial", "maid", "housekeeping"],
+  travel: ["travel", "tour", "tours", "agency", "holidays", "visa"],
+  jewelry: ["jewelry", "jewellery", "jewelers", "gold", "diamond"],
+  furniture: ["furniture", "sofa", "interior", "decor"],
+};
+
+const APP_INSTALL_URL_PATTERNS = [
+  "play.google.com",
+  "apps.apple.com",
+  "itunes.apple.com",
+  "app.adjust.com",
+  "adjust.com",
+  "app.appsflyer.com",
+  "appsflyer.com",
+  "onelink.me",
+  "branch.io",
+  "app.link",
+  ".apk",
+];
+
+const APP_INSTALL_CTAS = [
+  "install now",
+  "install app",
+  "download app",
+  "get app",
+  "use app",
+  "play game",
+  "play now",
+  "open app",
+];
+
+const ENTERTAINMENT_BRANDS_AND_TERMS = [
+  "dramabox",
+  "reelshort",
+  "shortmax",
+  "kalostv",
+  "goodshort",
+  "flextv",
+  "moboreels",
+  "netshort",
+  "shorttv",
+  "shortverse",
+  "short drama",
+  "mini series",
+  "miniseries",
+  "watch full series",
+  "watch full episode",
+  "full episode",
+  "all episodes",
+  "binge watch",
+  "binge-watch",
+  "streaming app",
+  "mobile game",
+  "idle rpg",
+  "puzzle game",
+  "casino game",
+  "slot machine",
+];
+
+function isExplicitEntertainmentOrAppQuery(keyword: string): boolean {
+  const lower = keyword.toLowerCase();
+  return /\b(app|apps|game|games|gaming|drama|dramas|movie|movies|series|stream|streaming|apk|ott|casino|slot|entertainment)\b/.test(
+    lower
+  );
+}
+
+function isEnglishLocalBusinessQuery(keyword: string): {
+  isLocalBusiness: boolean;
+  matchTerms: string[];
+} {
+  const trimmed = keyword.trim();
+  if (!trimmed || /[^\u0000-\u007F]/.test(trimmed)) {
+    return { isLocalBusiness: false, matchTerms: [] };
+  }
+
+  // Strip optional ", Country/City" suffix for business-type detection (e.g. "Gym, Bangladesh" -> "Gym")
+  const primaryClause = trimmed.split(",")[0].trim().toLowerCase();
+  const rawTokens = primaryClause
+    .split(/[^a-z0-9]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2 && !QUERY_STOPWORDS.has(t));
+
+  if (rawTokens.length === 0) {
+    return { isLocalBusiness: false, matchTerms: [] };
+  }
+
+  const expanded = new Set<string>(rawTokens);
+  let matchedLocal = false;
+
+  if (LOCAL_BUSINESS_SYNONYMS[primaryClause]) {
+    matchedLocal = true;
+    for (const syn of LOCAL_BUSINESS_SYNONYMS[primaryClause]) {
+      expanded.add(syn);
+    }
+  }
+
+  for (const tok of rawTokens) {
+    if (LOCAL_BUSINESS_SYNONYMS[tok]) {
+      matchedLocal = true;
+      for (const syn of LOCAL_BUSINESS_SYNONYMS[tok]) {
+        expanded.add(syn);
+      }
+    }
+  }
+
+  return {
+    isLocalBusiness: matchedLocal,
+    matchTerms: Array.from(expanded),
+  };
+}
+
+function textMatchesTerm(text: string, term: string): boolean {
+  if (!text || !term) return false;
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`\\b${escaped}`, "i").test(text) || text.toLowerCase().includes(term.toLowerCase());
+}
+
+function detectAppOrEntertainmentSignal(adv: MetaAdsGroupedAdvertiser): string | null {
+  const urls = [
+    adv.landingUrl,
+    ...(adv.rawLandingUrls || []),
+    ...(adv.ads || []).map((a) => a.rawLandingUrl || a.landingUrl),
+  ]
+    .filter(Boolean)
+    .map((u) => String(u).toLowerCase());
+
+  if (urls.some((u) => APP_INSTALL_URL_PATTERNS.some((pat) => u.includes(pat)))) {
+    return "app_install_url";
+  }
+
+  const ctas = [
+    adv.ctaText,
+    ...(adv.ctaTexts || []),
+    ...(adv.ads || []).map((a) => a.ctaText),
+  ]
+    .filter(Boolean)
+    .map((c) => String(c).toLowerCase().trim());
+
+  if (ctas.some((c) => APP_INSTALL_CTAS.some((pat) => c === pat || c.includes(pat)))) {
+    return "app_install_cta";
+  }
+
+  const combinedText = [
+    adv.pageName,
+    ...(adv.categories || []),
+    ...(adv.headlines || []),
+    adv.landingDomain,
+    adv.sampleAdText,
+    ...(adv.ads || []).map((a) => a.adCopy),
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+
+  const entertainmentHit = ENTERTAINMENT_BRANDS_AND_TERMS.find((term) => combinedText.includes(term));
+  if (entertainmentHit) {
+    return `entertainment_signal:${entertainmentHit}`;
+  }
+
+  return null;
+}
+
+export interface MetaAdRelevanceResult {
+  score: number;
+  keep: boolean;
+  dropReason?: string;
+}
+
+/**
+ * Scores an advertiser against the search keyword using structured metadata
+ * (pageName, optional category, landingDomain, optional headline) instead of body story text.
+ */
+export function scoreMetaAdRelevance(
+  adv: MetaAdsGroupedAdvertiser,
+  keyword: string
+): MetaAdRelevanceResult {
+  const wantsAppOrEntertainment = isExplicitEntertainmentOrAppQuery(keyword);
+  const { isLocalBusiness, matchTerms } = isEnglishLocalBusinessQuery(keyword);
+
+  // Filter obvious app-install and entertainment/short-drama ads unless explicitly searched for
+  if (!wantsAppOrEntertainment) {
+    const junkReason = detectAppOrEntertainmentSignal(adv);
+    if (junkReason) {
+      return {
+        score: -100,
+        keep: false,
+        dropReason: junkReason,
+      };
+    }
+  }
+
+  const termsToCheck = matchTerms.length > 0
+    ? matchTerms
+    : keyword
+        .split(",")[0]
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((t) => t.length >= 2 && !QUERY_STOPWORDS.has(t));
+
+  const pageName = (adv.pageName || "").toLowerCase();
+  const categories = (adv.categories || []).join(" ").toLowerCase();
+  const domain = (adv.landingDomain || "").toLowerCase();
+  const headlines = (adv.headlines || []).join(" ").toLowerCase();
+
+  let score = 0;
+
+  for (const term of termsToCheck) {
+    if (textMatchesTerm(pageName, term)) {
+      score += 50;
+    }
+    if (categories && textMatchesTerm(categories, term)) {
+      score += 40;
+    }
+    if (domain && domain.includes(term.replace(/\s+/g, ""))) {
+      score += 45;
+    }
+    if (headlines && textMatchesTerm(headlines, term)) {
+      score += 35;
+    }
+  }
+
+  // Non-English or non-local-business queries: keep non-junk ads without applying strict threshold
+  if (!isLocalBusiness) {
+    return {
+      score,
+      keep: true,
+    };
+  }
+
+  if (score < META_ADS_RELEVANCE_THRESHOLD) {
+    return {
+      score,
+      keep: false,
+      dropReason: "below_relevance_threshold",
+    };
+  }
+
+  return {
+    score,
+    keep: true,
+  };
+}
+
+/**
+ * Filters grouped Meta Ads advertisers to keep relevant businesses and drop app/entertainment junk.
+ */
+export function filterRelevantMetaAds(
+  advertisers: MetaAdsGroupedAdvertiser[],
+  keyword: string
+): {
+  relevant: MetaAdsGroupedAdvertiser[];
+  droppedCount: number;
+} {
+  const relevant: MetaAdsGroupedAdvertiser[] = [];
+  let droppedCount = 0;
+
+  for (const adv of advertisers) {
+    const result = scoreMetaAdRelevance(adv, keyword);
+    if (result.keep) {
+      relevant.push({
+        ...adv,
+        relevanceScore: result.score,
+      });
+    } else {
+      droppedCount++;
+      logger.debug(
+        {
+          pageId: adv.pageId,
+          pageName: adv.pageName,
+          landingDomain: adv.landingDomain,
+          keyword,
+          score: result.score,
+          reason: result.dropReason,
+        },
+        "[Meta Ads] Dropped irrelevant advertiser"
+      );
+    }
+  }
+
+  relevant.sort((a, b) => (b.relevanceScore ?? 0) - (a.relevanceScore ?? 0) || b.adCount - a.adCount);
+
+  return {
+    relevant,
+    droppedCount,
+  };
 }
 
 /**
@@ -131,6 +463,27 @@ export function groupAdsByAdvertiser(
 
     const key = pageId || pageName.toLowerCase();
 
+    // Extract headline & categories when provided by actor output
+    const headline = String(
+      ad.snapshot?.title ||
+      ad.headline ||
+      ad.title ||
+      ad.snapshot?.link_description ||
+      ""
+    ).trim();
+
+    const rawCategoriesInput =
+      ad.snapshot?.page_categories ||
+      ad.pageCategories ||
+      ad.categories ||
+      ad.category ||
+      ad.snapshot?.page_category;
+    const adCategories: string[] = Array.isArray(rawCategoriesInput)
+      ? rawCategoriesInput.map((c: any) => String(c || "").trim()).filter(Boolean)
+      : typeof rawCategoriesInput === "string" && rawCategoriesInput.trim()
+        ? [rawCategoriesInput.trim()]
+        : [];
+
     // Extract creative text
     const text = String(
       ad.snapshot?.body?.text ||
@@ -159,8 +512,11 @@ export function groupAdsByAdvertiser(
       ad.ctaUrl ||
       ad.targetUrl;
 
-    const cleanDomain = extractDomainFromUrl(rawLanding);
-    const landing = cleanDomain ? rawLanding : undefined;
+    const rawLandingStr = typeof rawLanding === "string" ? rawLanding.trim() : undefined;
+    const rawCaption = typeof ad.snapshot?.caption === "string" ? ad.snapshot.caption.trim() : undefined;
+    const cleanDomain = extractDomainFromUrl(rawLandingStr) || extractDomainFromUrl(rawCaption);
+    const landing = cleanDomain ? (rawLandingStr || rawCaption) : undefined;
+    const rawLandingCandidates = [rawLandingStr, rawCaption].filter((v): v is string => Boolean(v));
 
     // Extract platforms
     const rawPlatforms: string[] = Array.isArray(ad.publisher_platform || ad.publisherPlatforms || ad.publisher_platforms || ad.platforms)
@@ -196,9 +552,12 @@ export function groupAdsByAdvertiser(
 
     const adDetail: MetaAdDetail = {
       adId: adId || undefined,
+      headline: headline || undefined,
       adCopy: text || undefined,
       ctaText: cta || undefined,
       landingUrl: landing || undefined,
+      rawLandingUrl: rawLandingStr || undefined,
+      categories: adCategories.length > 0 ? adCategories : undefined,
       startDate: startDate || undefined,
       endDate: endDate || undefined,
       platforms: Array.from(new Set(platforms)),
@@ -228,6 +587,10 @@ export function groupAdsByAdvertiser(
         ctaText: cta || undefined,
         landingUrl: landing || undefined,
         landingDomain: cleanDomain,
+        headlines: headline ? [headline] : [],
+        categories: Array.from(new Set(adCategories)),
+        ctaTexts: cta ? [cta] : [],
+        rawLandingUrls: rawLandingCandidates,
         platforms: Array.from(new Set(platforms)),
         firstSeenDate: startDate || undefined,
         lastSeenDate: startDate || undefined,
@@ -241,6 +604,22 @@ export function groupAdsByAdvertiser(
       const existing = map.get(key)!;
       existing.adCount += 1;
       existing.ads.push(adDetail);
+      if (headline && existing.headlines && !existing.headlines.includes(headline)) {
+        existing.headlines.push(headline);
+      }
+      for (const cat of adCategories) {
+        if (existing.categories && !existing.categories.includes(cat)) {
+          existing.categories.push(cat);
+        }
+      }
+      if (cta && existing.ctaTexts && !existing.ctaTexts.includes(cta)) {
+        existing.ctaTexts.push(cta);
+      }
+      for (const candidateUrl of rawLandingCandidates) {
+        if (existing.rawLandingUrls && !existing.rawLandingUrls.includes(candidateUrl)) {
+          existing.rawLandingUrls.push(candidateUrl);
+        }
+      }
       if (!existing.sampleAdText && text) {
         existing.sampleAdText = text;
       }
@@ -444,7 +823,8 @@ export async function searchMetaAdsApify(
     });
 
     const grouped = groupAdsByAdvertiser(rawAds, options.keyword, country, activeOnly);
-    const slicedAdvertisers = grouped.slice(0, targetLeads);
+    const { relevant: filteredAdvertisers, droppedCount } = filterRelevantMetaAds(grouped, options.keyword);
+    const slicedAdvertisers = filteredAdvertisers.slice(0, targetLeads);
 
     logger.info(
       {
@@ -455,14 +835,15 @@ export async function searchMetaAdsApify(
         runStatus: currentRun.status,
         rawDatasetCount: rawAds.length,
         groupedAdvertisersCount: grouped.length,
+        droppedIrrelevantCount: droppedCount,
         finalReturnedLeadsCount: slicedAdvertisers.length,
       },
-      "[Meta Ads] Dataset fetched, grouped, and normalized successfully"
+      "[Meta Ads] Dataset fetched, grouped, relevance-filtered, and normalized successfully"
     );
 
-    if (rawAds.length === 0) {
+    if (rawAds.length === 0 || slicedAdvertisers.length === 0) {
       options.onProgress?.(
-        `No active advertisements found in Meta Ad Library for "${options.keyword}" (${country}).`,
+        `No relevant ads found for "${options.keyword}" (${country}).`,
         0
       );
     }
@@ -508,7 +889,9 @@ export async function searchMetaAdsApify(
     });
 
     options.onProgress?.(
-      `Discovered ${slicedAdvertisers.length} unique advertisers from ${rawAds.length} ads`,
+      slicedAdvertisers.length === 0
+        ? "No relevant ads found"
+        : `Discovered ${slicedAdvertisers.length} unique advertisers from ${rawAds.length} ads`,
       slicedAdvertisers.length
     );
 
