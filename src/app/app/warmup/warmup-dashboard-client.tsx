@@ -10,7 +10,6 @@ import {
   Flame,
   Loader2,
   Mail,
-  Plus,
   RefreshCw,
   Save,
   ShieldCheck,
@@ -20,8 +19,6 @@ import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { Switch } from "@/components/ui/switch";
 import { InfoTooltip } from "@/components/outreach/info-tooltip";
-import { GmailAppPasswordGuide } from "@/components/warmup/gmail-app-password-guide";
-import { GmailAppPasswordModal } from "@/components/warmup/gmail-app-password-modal";
 import {
   getWarmupStatusPillLabel,
   getActiveAccountsWithWarmupOff,
@@ -103,9 +100,6 @@ export function WarmupDashboardClient({
   const [savingLimitsId, setSavingLimitsId] = useState<string | null>(null);
   const [savedNoticeId, setSavedNoticeId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, WarmupDraftValues>>({});
-
-  const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
-  const [connectModalInitialEmail, setConnectModalInitialEmail] = useState("");
 
   const refreshAccounts = useCallback(async () => {
     setLoadingAccounts(true);
@@ -303,9 +297,9 @@ export function WarmupDashboardClient({
         description="Gradually build sender reputation across your own connected inboxes before launching high-volume outreach."
         actions={
           <div className="flex items-center gap-2 flex-wrap">
-            <Link href="/app/outreach/email-accounts">
+            <Link href="/app/email-accounts">
               <Button variant="secondary" size="sm" rightIcon={<ArrowRight size={13} />}>
-                All Sender Inboxes
+                Manage mailboxes
               </Button>
             </Link>
             <Button
@@ -322,18 +316,6 @@ export function WarmupDashboardClient({
               }
             >
               Refresh
-            </Button>
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                setConnectModalInitialEmail("");
-                setIsConnectModalOpen(true);
-              }}
-              icon={<Plus size={14} />}
-            >
-              + Connect Gmail (App Password)
             </Button>
           </div>
         }
@@ -372,13 +354,31 @@ export function WarmupDashboardClient({
                 <Badge variant={poolReady ? "success" : "warning"} size="sm" dot>
                   {poolReady
                     ? `${readyCount} accounts active — Pool Active`
-                    : `${readyCount}/2 accounts ready — enable Warm-up on at least 2 accounts to start`}
+                    : accounts.length < 2
+                      ? `${accounts.length}/2 mailboxes connected — connect at least 2 mailboxes to start`
+                      : `${readyCount}/2 accounts ready — enable Warm-up on at least 2 accounts to start`}
                 </Badge>
               </div>
               <p className="text-xs text-muted leading-relaxed">
                 This is a private <strong className="text-fg">Self Warm-up Pool</strong> operating strictly between your own connected active accounts (not an external third-party warm-up network). Automated replies require <strong className="text-fg">App Password + IMAP</strong> configured on receiving accounts.
               </p>
-              {!poolReady && getActiveAccountsWithWarmupOff(accounts).length > 0 && (
+              {accounts.length < 2 ? (
+                <div className="pt-1 flex items-center gap-2 flex-wrap">
+                  <Link href="/app/email-accounts">
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      rightIcon={<ArrowRight size={13} />}
+                    >
+                      Manage mailboxes
+                    </Button>
+                  </Link>
+                  <span className="text-[11px] text-muted">
+                    Fewer than 2 mailboxes are connected. Add or reconnect mailboxes in Email Accounts.
+                  </span>
+                </div>
+              ) : !poolReady && getActiveAccountsWithWarmupOff(accounts).length > 0 ? (
                 <div className="pt-1">
                   <Button
                     type="button"
@@ -393,7 +393,7 @@ export function WarmupDashboardClient({
                       : `Enable Warm-up on ${getActiveAccountsWithWarmupOff(accounts).length} Active Inbox${getActiveAccountsWithWarmupOff(accounts).length > 1 ? "es" : ""}`}
                   </Button>
                 </div>
-              )}
+              ) : null}
             </div>
           </div>
 
@@ -433,9 +433,6 @@ export function WarmupDashboardClient({
         </div>
       )}
 
-      {/* Step-by-Step Gmail App Password Guide Card */}
-      <GmailAppPasswordGuide />
-
       {/* Per-Account Easy Warm-up Controls */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
@@ -454,21 +451,14 @@ export function WarmupDashboardClient({
             <div className="space-y-1">
               <h3 className="text-sm font-bold text-fg">No Email Accounts Connected Yet</h3>
               <p className="text-xs text-muted max-w-md mx-auto">
-                Connect at least 2 Gmail or SMTP/IMAP inboxes to start warming them up safely inside your private Self Warm-up Pool.
+                Connect at least 2 mailboxes in Email Accounts using an App Password over SMTP and IMAP to start warming them up inside your private Self Warm-up Pool.
               </p>
             </div>
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                setConnectModalInitialEmail("");
-                setIsConnectModalOpen(true);
-              }}
-              icon={<Plus size={14} />}
-            >
-              + Connect Gmail (App Password)
-            </Button>
+            <Link href="/app/email-accounts" className="inline-block">
+              <Button type="button" variant="primary" size="sm" rightIcon={<ArrowRight size={14} />}>
+                Go to Email Accounts
+              </Button>
+            </Link>
           </div>
         ) : (
           <div className="space-y-3">
@@ -539,18 +529,14 @@ export function WarmupDashboardClient({
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                      {!imapReady && (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => {
-                            setConnectModalInitialEmail(acc.from_email);
-                            setIsConnectModalOpen(true);
-                          }}
-                        >
-                          Connect App Password + IMAP
-                        </Button>
+                      {(!imapReady || acc.provider === "gmail_api") && (
+                        <Link href="/app/email-accounts">
+                          <Button type="button" variant="secondary" size="sm" rightIcon={<ArrowRight size={13} />}>
+                            {acc.provider === "gmail_api"
+                              ? "Reconnect in Email Accounts"
+                              : "Fix in Email Accounts"}
+                          </Button>
+                        </Link>
                       )}
 
                       <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-border bg-bgSubtle">
@@ -769,15 +755,6 @@ export function WarmupDashboardClient({
           </div>
         )}
       </div>
-
-      {/* Quick Gmail App Password Modal */}
-      <GmailAppPasswordModal
-        isOpen={isConnectModalOpen}
-        onClose={() => setIsConnectModalOpen(false)}
-        onSuccess={refreshAll}
-        initialEmail={connectModalInitialEmail}
-        existingAccounts={accounts}
-      />
     </div>
   );
 }

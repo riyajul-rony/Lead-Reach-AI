@@ -38,10 +38,10 @@ export function GetStartedChecklist({
     {
       id: "inbox",
       title: "Connect an email inbox",
-      description: "Link your Gmail or custom SMTP sender account to dispatch outbound messages.",
-      href: "/app/outreach/email-accounts",
+      description: "Link your Gmail or custom SMTP/IMAP mailbox in Email Accounts to dispatch outreach.",
+      href: "/app/email-accounts",
       completed: hasConnectedInbox,
-      actionLabel: "Connect Inbox",
+      actionLabel: "Go to Email Accounts",
     },
     {
       id: "leads",

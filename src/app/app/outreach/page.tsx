@@ -1,15 +1,14 @@
 import { Suspense } from "react";
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { Plus } from "lucide-react";
 import { requireUser } from "@/server/auth/guards";
 import { db } from "@/server/db";
 import { listCampaigns } from "@/server/email/campaign-service";
-import { listEmailAccounts } from "@/server/email/account-service";
 import { getTrialStatus } from "@/server/billing/trial";
 import { PageHeader } from "@/components/ui/page-header";
 import { Button } from "@/components/ui/button";
 import { OutreachDashboard, CampaignSummary } from "./outreach-dashboard";
-import type { EmailAccount } from "./email-accounts/email-accounts-manager";
 
 export const metadata = {
   title: "Cold Outreach — Lead Reach AI",
@@ -30,12 +29,21 @@ function OutreachSkeleton() {
   );
 }
 
-export default async function OutreachOverviewPage() {
+export default async function OutreachOverviewPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ tab?: string }>;
+}) {
+  const sp = searchParams ? await searchParams : {};
+  if (sp?.tab === "accounts") {
+    redirect("/app/email-accounts");
+  }
+
   const user = await requireUser();
 
-  const [rawCampaigns, accountsRaw, repliesRaw, totalRepliesCount, trialStatus] = await Promise.all([
+  const [rawCampaigns, accountsCount, repliesRaw, totalRepliesCount, trialStatus] = await Promise.all([
     listCampaigns(user.id),
-    listEmailAccounts(user.id),
+    db.email_accounts.count({ where: { user_id: user.id } }),
     db.email_messages.findMany({
       where: {
         user_id: user.id,
@@ -94,24 +102,6 @@ export default async function OutreachOverviewPage() {
     launched_at: c.launched_at ? new Date(c.launched_at).toISOString() : undefined,
   }));
 
-  const initialAccounts: EmailAccount[] = accountsRaw.map((a: any) => ({
-    ...a,
-    provider: a.provider || "smtp",
-    hourly_limit: a.hourly_limit || 25,
-    daily_limit: a.daily_limit || 150,
-    gap_seconds: a.gap_seconds || 180,
-    min_gap_seconds: a.min_gap_seconds || 180,
-    max_gap_seconds: a.max_gap_seconds || 420,
-    timezone: a.timezone || "UTC",
-    warmup_enabled: a.warmup_enabled || false,
-    warmup_day: a.warmup_day || 1,
-    warmup_start_limit: a.warmup_start_limit || 10,
-    warmup_daily_increment: a.warmup_daily_increment || 5,
-    warmup_max_limit: a.warmup_max_limit || 50,
-    status: a.status || "active",
-    created_at: a.created_at ? new Date(a.created_at).toISOString() : undefined,
-  }));
-
   const initialReplies = repliesRaw.map((r: any) => ({
     id: r.id,
     subject: r.subject || "(No Subject)",
@@ -149,7 +139,7 @@ export default async function OutreachOverviewPage() {
       <Suspense fallback={<OutreachSkeleton />}>
         <OutreachDashboard
           initialCampaigns={initialCampaigns}
-          initialAccounts={initialAccounts}
+          initialAccountsCount={accountsCount}
           initialReplies={initialReplies}
           totalRepliesCount={totalRepliesCount}
           trialExpired={trialExpired}

@@ -51,14 +51,14 @@ describe("SEC-002, SEC-003, SEC-004 Google OAuth Security", () => {
     expect(sanitizeReturnTo("//evil.com")).toBe("/app");
     expect(sanitizeReturnTo("/\\evil.com")).toBe("/app");
     expect(sanitizeReturnTo("javascript:alert(1)")).toBe("/app");
-    expect(sanitizeReturnTo("/app/outreach?tab=accounts")).toBe("/app/outreach?tab=accounts");
+    expect(sanitizeReturnTo("/app/email-accounts")).toBe("/app/email-accounts");
   });
 
   it("rejects tampered, missing-nonce, or mismatched-nonce OAuth state", () => {
     const { state, nonce } = createOAuthState({
-      mode: "outreach",
+      mode: "connect",
       userId: "user-1",
-      returnTo: "/app/outreach/email-accounts",
+      returnTo: "/app/leads/google_maps",
     });
 
     expect(verifyOAuthState(state, undefined).valid).toBe(false);

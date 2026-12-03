@@ -1454,9 +1454,9 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
               <p className="text-xs text-muted max-w-sm mx-auto">
                 You must connect at least one business email or Gmail inbox before cold dispatches can begin.
               </p>
-              <Link href="/app/outreach/email-accounts">
-                <Button variant="primary" size="sm" icon={<Plus size={14} />}>
-                  Connect Email Account
+              <Link href="/app/email-accounts">
+                <Button variant="primary" size="sm" rightIcon={<ArrowRight size={14} />}>
+                  Go to Email Accounts
                 </Button>
               </Link>
             </div>
