@@ -53,6 +53,12 @@ import {
 import { extractPersonFirstName } from "@/lib/person-name";
 import { effectiveDailyLimit, explainEffectiveDailyLimit } from "@/lib/mailbox-daily-limit";
 import { estimateCampaignSendSchedule } from "@/lib/sending-estimate";
+import {
+  DEFAULT_WIZARD_MAX_WAIT_MINUTES,
+  DEFAULT_WIZARD_MIN_WAIT_MINUTES,
+  resolveCampaignJitterFromIntervals,
+  summarizeSendingInterval,
+} from "@/lib/sending-interval";
 
 interface EmailAccountItem {
   id: string;
@@ -494,11 +500,21 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
               ? Math.min(prevAlloc.dailyLimit, limitInfo.allowedCap)
               : limitInfo.effectiveLimit,
           minWaitMinutes:
-            prevAlloc?.minWaitMinutes ||
-            Number((((acc?.min_gap_seconds || acc?.gap_seconds || 180)) / 60).toFixed(1)),
+            prevAlloc?.minWaitMinutes ??
+            Number(
+              (
+                (acc?.min_gap_seconds || acc?.gap_seconds || DEFAULT_WIZARD_MIN_WAIT_MINUTES * 60) /
+                60
+              ).toFixed(1)
+            ),
           maxWaitMinutes:
-            prevAlloc?.maxWaitMinutes ||
-            Number((((acc?.max_gap_seconds || 420)) / 60).toFixed(1)),
+            prevAlloc?.maxWaitMinutes ??
+            Number(
+              (
+                (acc?.max_gap_seconds || DEFAULT_WIZARD_MAX_WAIT_MINUTES * 60) /
+                60
+              ).toFixed(1)
+            ),
         };
       });
       return next;
@@ -550,6 +566,20 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
       estimateDisclaimer: est.estimateDisclaimer,
     };
   }, [recipients, selectedAccountIds, accounts, accountAllocations, startHour, endHour, daysOfWeek, timezone]);
+
+  const sendingIntervalSummary = useMemo(() => {
+    const selectedItems = selectedAccountIds.map((id) => {
+      const alloc = accountAllocations[id];
+      const acc = accounts.find((a) => a.id === id);
+      return alloc
+        ? { minWaitMinutes: alloc.minWaitMinutes, maxWaitMinutes: alloc.maxWaitMinutes }
+        : {
+            min_gap_seconds: acc?.min_gap_seconds ?? DEFAULT_WIZARD_MIN_WAIT_MINUTES * 60,
+            max_gap_seconds: acc?.max_gap_seconds ?? DEFAULT_WIZARD_MAX_WAIT_MINUTES * 60,
+          };
+    });
+    return summarizeSendingInterval(selectedItems);
+  }, [selectedAccountIds, accountAllocations, accounts]);
 
   const applyPresetToAccounts = (presetKey: SpeedPresetKey) => {
     const p = SPEED_PRESETS[presetKey];
@@ -964,8 +994,9 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
           endHour,
         },
         timezone,
-        jitterMinSec: 120,
-        jitterMaxSec: 300,
+        ...resolveCampaignJitterFromIntervals(
+          selectedAccountIds.map((id) => accountAllocations[id] || {})
+        ),
         launchNow,
         accountAllocations: selectedAccountIds.map((id) => ({
           accountId: id,
@@ -1912,6 +1943,7 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                         </>
                       )}{" "}
                       <span className="text-muted">
+                        Interval: <strong className="text-fg">{sendingIntervalSummary.displayText}</strong> ·{" "}
                         Available capacity today: <strong>{allocationSummary.todayMax}</strong>.
                       </span>
                     </p>
@@ -2498,7 +2530,7 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                     </strong>{" "}
                     (emails queued outside these hours wait until the window opens).
                     <br />• 25/hr maximum account rate limit hard cap enforced.
-                    <br />• Human-like random intervals between 3 to 7 minutes per sender inbox.
+                    <br />• Sending interval per inbox: <strong className="text-fg">{sendingIntervalSummary.displayText}</strong>.
                     <br />• IMAP Stop-On-Reply protection automatically halts followups when a prospect responds.
                   </p>
                 </div>
