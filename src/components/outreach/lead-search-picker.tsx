@@ -30,9 +30,15 @@ interface LeadSearchPickerProps {
     searchLabel: string;
   }) => void;
   isProcessing?: boolean;
+  skipInitialAutoLoad?: boolean;
 }
 
-export function LeadSearchPicker({ initialSearchId, onValidated, isProcessing }: LeadSearchPickerProps) {
+export function LeadSearchPicker({
+  initialSearchId,
+  onValidated,
+  isProcessing,
+  skipInitialAutoLoad = false,
+}: LeadSearchPickerProps) {
   const [searches, setSearches] = useState<LeadSearchItem[]>([]);
   const [selectedSearchId, setSelectedSearchId] = useState<string>(initialSearchId || "");
   const [loading, setLoading] = useState(true);
@@ -59,7 +65,7 @@ export function LeadSearchPicker({ initialSearchId, onValidated, isProcessing }:
           ? initialSearchId
           : json.data.searches.find((s: any) => (s.found_count ?? 0) > 0)?.id || json.data.searches[0]?.id || "";
         setSelectedSearchId(targetId);
-        if (targetId) {
+        if (targetId && !skipInitialAutoLoad) {
           triggerValidation(targetId, onlyWithEmail, onlyEnriched, json.data.searches);
         }
       }

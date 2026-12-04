@@ -13,6 +13,7 @@ interface StoreSchema {
   account_limit_history: any[];
   admin_actions: any[];
   outreach_campaigns: any[];
+  outreach_campaign_accounts: any[];
   outreach_templates: any[];
   campaign_recipients: any[];
   email_messages: any[];
@@ -56,6 +57,7 @@ function getInitialStore(): StoreSchema {
     account_limit_history: [],
     admin_actions: [],
     outreach_campaigns: [],
+    outreach_campaign_accounts: [],
     outreach_templates: [],
     campaign_recipients: [],
     email_messages: [],
@@ -1671,6 +1673,25 @@ export const localDevStore = {
     }
     saveStore();
     return { count: before - kept.length };
+  },
+
+  // --- Outreach Campaign Accounts ---
+  getOutreachCampaignAccounts: (filter?: (item: any) => boolean) => {
+    const store = loadStore();
+    if (!store.outreach_campaign_accounts) store.outreach_campaign_accounts = [];
+    return filter ? store.outreach_campaign_accounts.filter(filter) : store.outreach_campaign_accounts;
+  },
+  saveOutreachCampaignAccount: (item: any) => {
+    const store = loadStore();
+    if (!store.outreach_campaign_accounts) store.outreach_campaign_accounts = [];
+    const exists = store.outreach_campaign_accounts.some(
+      (a) => a.campaign_id === item.campaign_id && a.email_account_id === item.email_account_id
+    );
+    if (!exists) {
+      store.outreach_campaign_accounts.push({ ...item });
+      saveStore();
+    }
+    return item;
   },
 
   // --- Outreach Templates ---

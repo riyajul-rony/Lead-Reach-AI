@@ -22,10 +22,12 @@ import {
   Clock,
   ShieldCheck,
   Trash2,
+  Copy,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { DuplicateCampaignDialog } from "@/components/outreach/duplicate-campaign-dialog";
 import { formatSendingScheduleSummary } from "@/lib/sending-window";
 import { summarizeSendingInterval } from "@/lib/sending-interval";
 
@@ -80,6 +82,7 @@ export function CampaignDetailClient({
   const [retryLoading, setRetryLoading] = useState(false);
   const [retryNotice, setRetryNotice] = useState<string | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [duplicateDialogOpen, setDuplicateDialogOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
   // Recipient table filters
@@ -283,6 +286,16 @@ export function CampaignDetailClient({
               {isDraft ? "Launch Campaign" : "Resume Campaign"}
             </Button>
           )}
+
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setDuplicateDialogOpen(true)}
+            disabled={actionLoading}
+            icon={<Copy size={13} />}
+          >
+            Duplicate
+          </Button>
 
           <Button
             variant="danger"
@@ -654,6 +667,14 @@ export function CampaignDetailClient({
           </div>
         )}
       </div>
+
+      {/* Duplicate Campaign Dialog */}
+      {duplicateDialogOpen && (
+        <DuplicateCampaignDialog
+          campaign={{ id: campaign.id, name: campaign.name }}
+          onClose={() => setDuplicateDialogOpen(false)}
+        />
+      )}
 
       {/* Delete Campaign Confirmation Dialog */}
       <Dialog

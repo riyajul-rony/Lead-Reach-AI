@@ -34,6 +34,14 @@ export class CampaignNotFoundError extends Error {
   }
 }
 
+export class CampaignConflictError extends Error {
+  status = 409;
+  constructor(message = "Only draft campaigns can be updated") {
+    super(message);
+    this.name = "CampaignConflictError";
+  }
+}
+
 export interface RecipientInput {
   email: string;
   name?: string;
@@ -862,5 +870,756 @@ export async function deleteCampaign(userId: string, campaignId: string) {
     id: campaignId,
     deletedAt: deletedAt.toISOString(),
     cancelledQueuedCount: cancelledInitial?.count ?? 0,
+  };
+}
+
+export interface DuplicateCampaignResult {
+  campaign: any;
+  recipientsCount: number;
+  excludedLeadsCount: number;
+  excludedLeadsBreakdown: {
+    suppressed: number;
+    unsubscribed: number;
+    bounced: number;
+  };
+  excludedMailboxesCount: number;
+  excludedMailboxes: Array<{ id: string; email: string | null; reason: string }>;
+}
+
+/**
+ * Duplicates a non-deleted campaign into a clean draft ("Copy of <name>")
+ * with the same settings, sequence, templates, A/B variants, and active mailboxes.
+ * Never copies sent stats, replies, send logs, or tracking events.
+ */
+export async function duplicateCampaign(
+  userId: string,
+  campaignId: string,
+  options: { includeLeads?: boolean } = {}
+): Promise<DuplicateCampaignResult> {
+  if (shouldRejectInvalidUuid(campaignId)) {
+    throw new CampaignNotFoundError();
+  }
+
+  let source: any = null;
+  try {
+    source = await db.outreach_campaigns.findFirst({
+      where: activeCampaignWhere({ id: campaignId, user_id: userId }),
+    });
+  } catch (err) {
+    if (isPrismaInvalidUuidError(err)) throw new CampaignNotFoundError();
+    throw err;
+  }
+
+  if (!source) {
+    throw new CampaignNotFoundError();
+  }
+
+  const [linkRows, userAccounts, sourceSteps, sourceVariants] = await Promise.all([
+    db.outreach_campaign_accounts?.findMany
+      ? db.outreach_campaign_accounts.findMany({
+          where: { campaign_id: campaignId },
+          select: { email_account_id: true },
+        })
+      : Promise.resolve([]),
+    db.email_accounts.findMany({
+      where: { user_id: userId },
+    }),
+    db.campaign_steps?.findMany
+      ? db.campaign_steps.findMany({
+          where: { campaign_id: campaignId },
+          orderBy: { step_no: "asc" },
+        })
+      : Promise.resolve([]),
+    db.campaign_variants?.findMany
+      ? db.campaign_variants.findMany({
+          where: { campaign_id: campaignId },
+        })
+      : Promise.resolve([]),
+  ]);
+
+  const accountById = new Map<string, any>(userAccounts.map((a: any) => [a.id, a]));
+  const linkedIds = (linkRows || []).map((l: any) => l.email_account_id).filter(Boolean);
+  const fallbackIds = Array.isArray(source.source_ref?.sender_account_ids)
+    ? source.source_ref.sender_account_ids.filter(Boolean)
+    : [];
+  const originalMailboxIds = Array.from(
+    new Set(linkedIds.length > 0 ? linkedIds : fallbackIds)
+  ) as string[];
+
+  const validAccountIds: string[] = [];
+  const excludedMailboxes: Array<{ id: string; email: string | null; reason: string }> = [];
+
+  for (const accId of originalMailboxIds) {
+    const acc = accountById.get(accId);
+    if (!acc) {
+      excludedMailboxes.push({ id: accId, email: null, reason: "deleted" });
+    } else if (acc.provider === "gmail_api") {
+      excludedMailboxes.push({
+        id: accId,
+        email: acc.from_email || null,
+        reason: "disconnected (legacy OAuth)",
+      });
+    } else if (acc.status !== "active") {
+      excludedMailboxes.push({
+        id: accId,
+        email: acc.from_email || null,
+        reason: `status: ${acc.status}`,
+      });
+    } else {
+      validAccountIds.push(accId);
+    }
+  }
+
+  // Verify tracking domain still exists & is verified
+  let copiedTrackingDomainId: string | null = null;
+  if (source.tracking_domain_id && db.tracking_domains?.findFirst) {
+    const td = await db.tracking_domains
+      .findFirst({
+        where: { id: source.tracking_domain_id, user_id: userId, status: "verified" },
+        select: { id: true },
+      })
+      .catch(() => null);
+    if (td) copiedTrackingDomainId = td.id;
+  }
+
+  // Copy clean source_ref without stale sent/suppressed counters
+  const cleanSourceRef: Record<string, any> =
+    source.source_ref && typeof source.source_ref === "object"
+      ? { ...source.source_ref }
+      : {};
+  delete cleanSourceRef.suppressed_filtered;
+  cleanSourceRef.sender_account_ids = validAccountIds;
+  cleanSourceRef.duplicated_from_campaign_id = source.id;
+
+  const copiedName = source.name.startsWith("Copy of ")
+    ? source.name
+    : `Copy of ${source.name}`;
+
+  const draftCampaign = await db.outreach_campaigns.create({
+    data: {
+      user_id: userId,
+      workspace_id: source.workspace_id || null,
+      name: copiedName,
+      mode: source.mode,
+      status: "draft",
+      recipient_source: source.recipient_source || "leads",
+      source_ref: cleanSourceRef,
+      subject_template: source.subject_template ?? null,
+      body_template: source.body_template ?? null,
+      ai_config: source.ai_config ?? null,
+      openai_key_id: source.openai_key_id ?? null,
+      text_model: source.text_model ?? null,
+      send_window: source.send_window ?? { startHour: 9, endHour: 18 },
+      timezone: source.timezone || "UTC",
+      jitter_min_sec: source.jitter_min_sec ?? 120,
+      jitter_max_sec: source.jitter_max_sec ?? 300,
+      tracking_open: Boolean(source.tracking_open),
+      tracking_click: Boolean(source.tracking_click),
+      tracking_domain_id: copiedTrackingDomainId,
+      preset_mode: source.preset_mode ?? "balanced",
+      allocation_mode: source.allocation_mode ?? "round_robin",
+      days_of_week:
+        Array.isArray(source.days_of_week) && source.days_of_week.length > 0
+          ? source.days_of_week
+          : [1, 2, 3, 4, 5],
+      daily_lead_limit: source.daily_lead_limit ?? null,
+      dispatched_count: 0,
+      initial_sent_count: 0,
+      launched_at: null,
+      completed_at: null,
+      start_at: null,
+      deleted_at: null,
+    },
+  });
+
+  if (validAccountIds.length > 0 && db.outreach_campaign_accounts?.createMany) {
+    await db.outreach_campaign_accounts.createMany({
+      data: validAccountIds.map((accId) => ({
+        campaign_id: draftCampaign.id,
+        email_account_id: accId,
+      })),
+    });
+  }
+
+  // Copy sequence steps with sent_count reset to 0
+  if (Array.isArray(sourceSteps) && sourceSteps.length > 0 && db.campaign_steps?.createMany) {
+    await db.campaign_steps.createMany({
+      data: sourceSteps.map((s: any) => ({
+        campaign_id: draftCampaign.id,
+        step_no: s.step_no,
+        delay_days: s.delay_days,
+        mode: s.mode || source.mode,
+        subject_template: s.subject_template ?? null,
+        body_template: s.body_template ?? null,
+        ai_instruction: s.ai_instruction ?? null,
+        tracking_open: s.tracking_open ?? false,
+        tracking_click: s.tracking_click ?? false,
+        sent_count: 0,
+      })),
+    });
+  }
+
+  // Copy A/B variants without stats
+  if (Array.isArray(sourceVariants) && sourceVariants.length > 0 && db.campaign_variants?.createMany) {
+    await db.campaign_variants.createMany({
+      data: sourceVariants.map((v: any) => ({
+        campaign_id: draftCampaign.id,
+        step_no: v.step_no ?? 0,
+        label: v.label,
+        subject_template: v.subject_template ?? null,
+        body_template: v.body_template ?? null,
+        weight: v.weight ?? 50,
+        is_active: v.is_active !== false,
+      })),
+    });
+  }
+
+  // Optionally copy leads, strictly excluding suppressed, unsubscribed, and hard-bounced emails
+  let recipientsCount = 0;
+  let suppressedExcluded = 0;
+  let unsubscribedExcluded = 0;
+  let bouncedExcluded = 0;
+
+  if (options.includeLeads) {
+    const sourceRecipients = await db.campaign_recipients.findMany({
+      where: { campaign_id: campaignId, user_id: userId },
+    });
+
+    const candidateEmails = Array.from(
+      new Set(
+        (sourceRecipients || [])
+          .map((r: any) => String(r.email || "").toLowerCase().trim())
+          .filter((e: string) => e.includes("@"))
+      )
+    );
+
+    const [suppressionRows, blockedHistoryRows] = await Promise.all([
+      candidateEmails.length > 0
+        ? db.suppressions.findMany({
+            where: { user_id: userId, email: { in: candidateEmails } },
+          })
+        : Promise.resolve([]),
+      candidateEmails.length > 0
+        ? db.campaign_recipients.findMany({
+            where: {
+              user_id: userId,
+              status: { in: ["bounced", "unsubscribed"] },
+            },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const suppressionReasonByEmail = new Map<string, string>();
+    for (const s of suppressionRows || []) {
+      if (s?.email) {
+        suppressionReasonByEmail.set(String(s.email).toLowerCase().trim(), String(s.reason || "manual"));
+      }
+    }
+    const historicalStatusByEmail = new Map<string, string>();
+    for (const h of blockedHistoryRows || []) {
+      const em = String(h?.email || "").toLowerCase().trim();
+      if (em && candidateEmails.includes(em)) {
+        historicalStatusByEmail.set(em, String(h.status));
+      }
+    }
+
+    const seenEmails = new Set<string>();
+    const cleanRecipientRows: any[] = [];
+
+    for (const r of sourceRecipients || []) {
+      const cleanEmail = String(r.email || "").toLowerCase().trim();
+      if (!cleanEmail || !cleanEmail.includes("@")) continue;
+      if (seenEmails.has(cleanEmail)) continue;
+      seenEmails.add(cleanEmail);
+
+      const suppReason = suppressionReasonByEmail.get(cleanEmail);
+      const sourceStatus = String(r.status || "");
+      const histStatus = historicalStatusByEmail.get(cleanEmail);
+
+      if (sourceStatus === "bounced" || histStatus === "bounced" || suppReason === "bounced") {
+        bouncedExcluded++;
+        continue;
+      }
+      if (
+        sourceStatus === "unsubscribed" ||
+        histStatus === "unsubscribed" ||
+        suppReason === "unsubscribed"
+      ) {
+        unsubscribedExcluded++;
+        continue;
+      }
+      if (suppReason) {
+        suppressedExcluded++;
+        continue;
+      }
+
+      const assignedAccountId =
+        r.assigned_account_id && validAccountIds.includes(r.assigned_account_id)
+          ? r.assigned_account_id
+          : validAccountIds.length > 0
+            ? validAccountIds[cleanRecipientRows.length % validAccountIds.length]
+            : null;
+
+      cleanRecipientRows.push({
+        user_id: userId,
+        campaign_id: draftCampaign.id,
+        lead_id: r.lead_id || null,
+        email: cleanEmail,
+        name: r.name || null,
+        company: r.company || null,
+        vars: r.vars || null,
+        assigned_account_id: assignedAccountId,
+        variant_id: null,
+        status: "queued",
+        generated_subject: null,
+        generated_body: null,
+        thread_message_id: null,
+        current_step: 0,
+        next_followup_at: null,
+        sent_at: null,
+        last_sent_at: null,
+        replied_at: null,
+        sending_started_at: null,
+        attempts: 0,
+        error: null,
+        unsubscribe_token: randomBytes(16).toString("hex"),
+        preview_approved: true,
+        open_count: 0,
+        click_count: 0,
+        reply_category: null,
+        first_opened_at: null,
+        first_clicked_at: null,
+        last_opened_at: null,
+        last_clicked_at: null,
+        scheduled_at: null,
+      });
+    }
+
+    if (cleanRecipientRows.length > 0) {
+      await db.campaign_recipients.createMany({ data: cleanRecipientRows });
+      recipientsCount = cleanRecipientRows.length;
+    }
+  }
+
+  const excludedLeadsCount = suppressedExcluded + unsubscribedExcluded + bouncedExcluded;
+
+  logger.info(
+    {
+      sourceCampaignId: source.id,
+      newCampaignId: draftCampaign.id,
+      includeLeads: Boolean(options.includeLeads),
+      recipientsCount,
+      excludedLeadsCount,
+      excludedMailboxesCount: excludedMailboxes.length,
+    },
+    "Duplicated outreach campaign into clean draft"
+  );
+
+  return {
+    campaign: draftCampaign,
+    recipientsCount,
+    excludedLeadsCount,
+    excludedLeadsBreakdown: {
+      suppressed: suppressedExcluded,
+      unsubscribed: unsubscribedExcluded,
+      bounced: bouncedExcluded,
+    },
+    excludedMailboxesCount: excludedMailboxes.length,
+    excludedMailboxes,
+  };
+}
+
+/**
+ * Loads a draft campaign with its sequence steps, A/B variants, mailboxes, and recipients
+ * for editing/launching inside the Outreach Wizard.
+ */
+export async function getDraftCampaignForWizard(userId: string, campaignId: string): Promise<
+  | { nonDraftStatus: string; campaignId: string }
+  | { campaign: any }
+  | null
+> {
+  if (shouldRejectInvalidUuid(campaignId)) return null;
+
+  let campaign: any = null;
+  try {
+    campaign = await db.outreach_campaigns.findFirst({
+      where: activeCampaignWhere({ id: campaignId, user_id: userId }),
+    });
+  } catch (err) {
+    if (isPrismaInvalidUuidError(err)) return null;
+    throw err;
+  }
+
+  if (!campaign) return null;
+
+  if (campaign.status !== "draft") {
+    return {
+      nonDraftStatus: campaign.status as string,
+      campaignId: campaign.id as string,
+    };
+  }
+
+  const [linkRows, steps, variants, recipients] = await Promise.all([
+    db.outreach_campaign_accounts?.findMany
+      ? db.outreach_campaign_accounts.findMany({
+          where: { campaign_id: campaign.id },
+          select: { email_account_id: true },
+        })
+      : Promise.resolve([]),
+    db.campaign_steps?.findMany
+      ? db.campaign_steps.findMany({
+          where: { campaign_id: campaign.id },
+          orderBy: { step_no: "asc" },
+        })
+      : Promise.resolve([]),
+    db.campaign_variants?.findMany
+      ? db.campaign_variants.findMany({
+          where: { campaign_id: campaign.id },
+          orderBy: { label: "asc" },
+        })
+      : Promise.resolve([]),
+    db.campaign_recipients.findMany({
+      where: { campaign_id: campaign.id, user_id: userId },
+      take: 2000,
+    }),
+  ]);
+
+  const linkedIds = (linkRows || []).map((l: any) => l.email_account_id).filter(Boolean);
+  const fallbackIds = Array.isArray(campaign.source_ref?.sender_account_ids)
+    ? campaign.source_ref.sender_account_ids.filter(Boolean)
+    : [];
+  const senderAccountIds = linkedIds.length > 0 ? linkedIds : fallbackIds;
+
+  return {
+    campaign: {
+      id: campaign.id,
+      name: campaign.name,
+      mode: campaign.mode === "ai" ? "ai" : "custom",
+      status: campaign.status,
+      recipientSource: campaign.recipient_source || "leads",
+      sourceRef: campaign.source_ref || {},
+      subjectTemplate: campaign.subject_template || "",
+      bodyTemplate: campaign.body_template || "",
+      aiConfig: campaign.ai_config || {},
+      sendWindow: campaign.send_window || { startHour: 9, endHour: 18 },
+      timezone: campaign.timezone || "UTC",
+      jitterMinSec: campaign.jitter_min_sec ?? 120,
+      jitterMaxSec: campaign.jitter_max_sec ?? 300,
+      trackingOpen: Boolean(campaign.tracking_open),
+      trackingClick: Boolean(campaign.tracking_click),
+      trackingDomainId: campaign.tracking_domain_id || "",
+      presetMode: campaign.preset_mode || "balanced",
+      daysOfWeek:
+        Array.isArray(campaign.days_of_week) && campaign.days_of_week.length > 0
+          ? campaign.days_of_week
+          : [1, 2, 3, 4, 5],
+      senderAccountIds,
+      steps: (steps || []).map((s: any) => ({
+        step_no: s.step_no,
+        delay_days: s.delay_days,
+        subject: s.subject_template || "",
+        body: s.body_template || "",
+        same_thread: String(s.subject_template || "").startsWith("Re:"),
+        tracking_open: Boolean(s.tracking_open),
+        tracking_click: Boolean(s.tracking_click),
+      })),
+      variants: (variants || []).map((v: any) => ({
+        step_no: v.step_no ?? 0,
+        label: v.label,
+        subject_template: v.subject_template || "",
+        body_template: v.body_template || "",
+        weight: v.weight ?? 50,
+      })),
+      recipients: (recipients || []).map((r: any) => ({
+        email: r.email,
+        name: r.name || "",
+        company: r.company || "",
+        website: r.vars?.website || "",
+        lead_id: r.lead_id || undefined,
+        vars: r.vars || {},
+      })),
+    },
+  };
+}
+
+/**
+ * Updates an existing draft campaign (and optionally launches it).
+ * Rejects non-draft campaigns with 409 CampaignConflictError and missing/deleted ones with 404.
+ */
+export async function updateDraftCampaign(
+  userId: string,
+  campaignId: string,
+  input: CreateCampaignInput
+) {
+  if (shouldRejectInvalidUuid(campaignId)) {
+    throw new CampaignNotFoundError();
+  }
+
+  let existing: any = null;
+  try {
+    existing = await db.outreach_campaigns.findFirst({
+      where: activeCampaignWhere({ id: campaignId, user_id: userId }),
+    });
+  } catch (err) {
+    if (isPrismaInvalidUuidError(err)) throw new CampaignNotFoundError();
+    throw err;
+  }
+
+  if (!existing) {
+    throw new CampaignNotFoundError();
+  }
+
+  if (existing.status !== "draft") {
+    throw new CampaignConflictError("Only draft campaigns can be edited.");
+  }
+
+  if (!input.name?.trim()) {
+    throw new Error("Campaign name is required");
+  }
+
+  if (!input.senderAccountIds || input.senderAccountIds.length === 0) {
+    throw new Error("At least one sender email account must be selected");
+  }
+
+  if (input.variants && Array.isArray(input.variants) && input.variants.length > 0) {
+    validateVariantInputs(input.variants);
+  }
+
+  let validatedTrackingDomainId: string | null = null;
+  if (input.trackingDomainId) {
+    const td = await db.tracking_domains.findFirst({
+      where: { id: input.trackingDomainId, user_id: userId },
+      select: { id: true, status: true, domain: true },
+    });
+    if (!td) {
+      throw new Error("Selected custom tracking domain not found.");
+    }
+    if (td.status !== "verified") {
+      throw new Error(
+        `Custom tracking domain (${td.domain}) is not verified yet. Please verify its CNAME DNS record first.`
+      );
+    }
+    validatedTrackingDomainId = td.id;
+  }
+
+  const userAccounts = await db.email_accounts.findMany({
+    where: { user_id: userId, status: "active" },
+  });
+  const validAccountIds = userAccounts
+    .filter((a: any) => a.provider !== "gmail_api")
+    .map((a: any) => a.id)
+    .filter((id: string) => input.senderAccountIds.includes(id));
+
+  if (validAccountIds.length === 0) {
+    throw new Error("No active SMTP/IMAP sender email accounts selected");
+  }
+
+  const userAccountMap = new Map<string, any>(userAccounts.map((a: any) => [a.id, a]));
+  const selectedAccounts = userAccounts
+    .filter((a: any) => validAccountIds.includes(a.id))
+    .map((a: any) =>
+      a.reply_inbox_account_id && !a.reply_inbox
+        ? { ...a, reply_inbox: userAccountMap.get(a.reply_inbox_account_id) || null }
+        : a
+    );
+
+  const hasFollowupSteps = Array.isArray(input.steps) && input.steps.length > 0;
+  if (input.launchNow && hasFollowupSteps) {
+    for (const acc of selectedAccounts) {
+      const check = canUseFollowUps(acc);
+      if (!check.allowed) {
+        throw new Error(check.errorMessage);
+      }
+    }
+  }
+
+  const candidateEmails = Array.from(
+    new Set(
+      (input.recipients || [])
+        .map((r) => (r.email || "").toLowerCase().trim())
+        .filter((e) => e.length > 3 && e.includes("@"))
+    )
+  );
+
+  const userSuppressions =
+    candidateEmails.length > 0
+      ? await db.suppressions.findMany({
+          where: { user_id: userId, email: { in: candidateEmails } },
+          select: { email: true },
+        })
+      : [];
+  const suppressedSet = new Set(
+    userSuppressions.map((s: any) => s.email.toLowerCase().trim())
+  );
+
+  const seenEmails = new Set<string>();
+  const validRecipients: RecipientInput[] = [];
+  let suppressedCount = 0;
+
+  for (const r of input.recipients || []) {
+    const cleanEmail = (r.email || "").toLowerCase().trim();
+    if (!cleanEmail || !cleanEmail.includes("@")) continue;
+    if (suppressedSet.has(cleanEmail)) {
+      suppressedCount++;
+      continue;
+    }
+    if (seenEmails.has(cleanEmail)) continue;
+    seenEmails.add(cleanEmail);
+    validRecipients.push({ ...r, email: cleanEmail });
+  }
+
+  if (validRecipients.length === 0) {
+    throw new Error(
+      suppressedCount > 0
+        ? `All ${suppressedCount} recipients were skipped due to suppressions / unsubscribes.`
+        : "No valid recipient email addresses provided."
+    );
+  }
+
+  if (input.launchNow) {
+    await assertLimit(userId, "max_campaigns", 1);
+    await assertTrialActive(userId);
+    await assertUserWorkspaceSendingActive(userId);
+    await assertWorkspaceLegalAcknowledgement(userId);
+  }
+
+  const updatedCampaign = await db.outreach_campaigns.update({
+    where: { id: campaignId },
+    data: {
+      name: input.name.trim(),
+      mode: input.mode,
+      status: input.launchNow ? "running" : "draft",
+      recipient_source: input.recipientSource,
+      source_ref: {
+        ...(input.sourceRef || {}),
+        sender_account_ids: validAccountIds,
+        suppressed_filtered: suppressedCount,
+      },
+      subject_template: input.subjectTemplate,
+      body_template: input.bodyTemplate,
+      ai_config: input.aiConfig || null,
+      openai_key_id: input.openaiKeyId || null,
+      text_model: input.textModel || input.aiConfig?.textModel || "gpt-4o-mini",
+      send_window: input.sendWindow || { startHour: 9, endHour: 18 },
+      timezone: input.timezone || "UTC",
+      jitter_min_sec: Math.max(input.jitterMinSec ?? 120, 30),
+      jitter_max_sec: Math.min(input.jitterMaxSec ?? 300, 600),
+      tracking_open: Boolean(input.trackingOpen),
+      tracking_click: Boolean(input.trackingClick),
+      tracking_domain_id: validatedTrackingDomainId,
+      preset_mode: input.presetMode || "balanced",
+      days_of_week:
+        input.daysOfWeek && input.daysOfWeek.length > 0 ? input.daysOfWeek : [1, 2, 3, 4, 5],
+      daily_lead_limit: input.dailyLeadLimit || null,
+      launched_at: input.launchNow ? new Date() : null,
+    },
+  });
+
+  if (db.outreach_campaign_accounts?.deleteMany) {
+    await db.outreach_campaign_accounts.deleteMany({ where: { campaign_id: campaignId } });
+  }
+  if (db.outreach_campaign_accounts?.createMany) {
+    await db.outreach_campaign_accounts.createMany({
+      data: validAccountIds.map((accId: string) => ({
+        campaign_id: campaignId,
+        email_account_id: accId,
+      })),
+    });
+  }
+
+  // Update follow-up steps (or clear all steps on draft if none)
+  if (input.steps && Array.isArray(input.steps) && input.steps.length > 0) {
+    await saveCampaignSequence(
+      userId,
+      campaignId,
+      `${input.name} Sequence`,
+      input.steps.map((s, idx) => ({
+        step_no: s.step_no || idx + 1,
+        delay_days: s.delay_days || 3,
+        mode: input.mode,
+        subject_template: s.same_thread
+          ? "Re: {{previous_subject}}"
+          : s.subject || "Re: {{previous_subject}}",
+        body_template: s.body,
+        tracking_open: Boolean(s.trackingOpen ?? s.tracking_open),
+        tracking_click: Boolean(s.trackingClick ?? s.tracking_click),
+      }))
+    );
+  } else if (db.campaign_steps?.deleteMany) {
+    await db.campaign_steps.deleteMany({ where: { campaign_id: campaignId } });
+  }
+
+  // Replace A/B variants cleanly
+  if (db.campaign_variants?.deleteMany) {
+    await db.campaign_variants.deleteMany({ where: { campaign_id: campaignId } });
+  }
+  if (input.variants && Array.isArray(input.variants) && input.variants.length > 0 && db.campaign_variants?.createMany) {
+    await db.campaign_variants.createMany({
+      data: input.variants.map((v) => ({
+        campaign_id: campaignId,
+        step_no: v.step_no ?? 0,
+        label: String(v.label).trim(),
+        subject_template: v.subject_template ?? input.subjectTemplate ?? null,
+        body_template: v.body_template ?? input.bodyTemplate ?? null,
+        weight: Math.max(1, Math.floor(v.weight ?? 50)),
+        is_active: v.is_active !== false,
+      })),
+    });
+  }
+
+  // Replace draft recipients with clean queued recipients
+  await db.campaign_recipients.deleteMany({
+    where: { campaign_id: campaignId, user_id: userId },
+  });
+
+  const assignedAccountList: string[] = [];
+  if (input.accountAllocations && Array.isArray(input.accountAllocations)) {
+    for (const alloc of input.accountAllocations) {
+      if (validAccountIds.includes(alloc.accountId)) {
+        const count = Math.max(0, Math.floor(alloc.leadCount || 0));
+        for (let i = 0; i < count; i++) {
+          assignedAccountList.push(alloc.accountId);
+        }
+      }
+    }
+  }
+
+  const recipientRecords = validRecipients.map((rec, idx) => {
+    const assignedAccountId =
+      assignedAccountList[idx] || validAccountIds[idx % validAccountIds.length];
+    return {
+      user_id: userId,
+      campaign_id: campaignId,
+      lead_id: rec.lead_id || null,
+      email: rec.email,
+      name: rec.name || null,
+      company: rec.company || null,
+      vars: {
+        first_name: rec.name ? rec.name.split(" ")[0] : "",
+        company_name: rec.company || "",
+        website: rec.website || "",
+        ...(rec.vars || {}),
+      },
+      assigned_account_id: assignedAccountId,
+      status: "queued",
+      unsubscribe_token: randomBytes(16).toString("hex"),
+      preview_approved: input.previewApproved ?? true,
+      attempts: 0,
+    };
+  });
+
+  await db.campaign_recipients.createMany({ data: recipientRecords });
+
+  if (input.launchNow) {
+    queueEmailDispatch(campaignId).catch((err) => {
+      logger.warn({ err, campaignId }, "Could not enqueue launch dispatch job on draft update");
+    });
+  }
+
+  return {
+    campaign: updatedCampaign,
+    recipientsCount: recipientRecords.length,
+    suppressedCount,
+    senderAccountsCount: validAccountIds.length,
   };
 }
