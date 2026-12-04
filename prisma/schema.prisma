@@ -588,6 +588,7 @@ model email_accounts {
   limit_history       account_limit_history[]
 
   @@unique([user_id, from_email])
+  @@index([user_id])
   @@index([reply_inbox_account_id])
   @@index([google_connection_id])
   // Hard cap: never above 25/hour (spec 5.6). Enforced again in SQL migration CHECK.
@@ -734,6 +735,7 @@ model post_runs {
   @@unique([campaign_id, scheduled_for])
   @@index([status, scheduled_for])
   @@index([user_id, created_at(sort: Desc)])
+  @@index([user_id, status])
 }
 
 // ───────────── Lead module ─────────────
@@ -893,6 +895,7 @@ model suppressions {
   user               users             @relation(fields: [user_id], references: [id], onDelete: Cascade)
 
   @@unique([user_id, email])
+  @@index([user_id, created_at])
 }
 
 // ───────────── Outreach & followup ─────────────
@@ -1065,6 +1068,7 @@ model campaign_recipients {
   @@unique([campaign_id, email])
   @@unique([campaign_id, lead_id])
   @@index([user_id])
+  @@index([user_id, status, created_at])
   @@index([campaign_id, status])
   @@index([campaign_id, variant_id])
   @@index([assigned_account_id, status])

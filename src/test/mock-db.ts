@@ -792,6 +792,10 @@ class LocalDevMockDb {
         items = [...items].sort(
           (a, b) => new Date(a.next_followup_at || 0).getTime() - new Date(b.next_followup_at || 0).getTime()
         );
+      } else if (orderBy?.created_at === "desc") {
+        items = [...items].sort(
+          (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+        );
       }
       if (take && typeof take === "number") {
         items = items.slice(0, take);
@@ -906,12 +910,22 @@ class LocalDevMockDb {
       return { count: items.length };
     },
     count: async ({ where }: any = {}) => {
-      return localDevStore.getRecipients(
-        (r) =>
-          (!where?.user_id || r.user_id === where.user_id) &&
-          (!where?.campaign_id || r.campaign_id === where.campaign_id) &&
-          (!where?.status || (where.status?.in ? where.status.in.includes(r.status) : r.status === where.status))
-      ).length;
+      return localDevStore.getRecipients((r) => {
+        if (where?.user_id && r.user_id !== where.user_id) return false;
+        if (where?.campaign_id && r.campaign_id !== where.campaign_id) return false;
+        if (where?.status) {
+          if (where.status?.in && Array.isArray(where.status.in)) {
+            if (!where.status.in.includes(r.status)) return false;
+          } else if (r.status !== where.status) {
+            return false;
+          }
+        }
+        if (where?.updated_at?.gte) {
+          const ts = new Date(r.updated_at || r.bounced_at || r.created_at || 0).getTime();
+          if (ts < new Date(where.updated_at.gte).getTime()) return false;
+        }
+        return true;
+      }).length;
     },
     deleteMany: async ({ where }: any = {}) => {
       return localDevStore.deleteWhere("campaign_recipients", (r) => {
@@ -997,7 +1011,15 @@ class LocalDevMockDb {
       return localDevStore.deleteWhere("suppressions", (s) => !where?.user_id || s.user_id === where.user_id);
     },
     count: async ({ where }: any = {}) => {
-      return localDevStore.getSuppressions((s) => !where?.user_id || s.user_id === where.user_id).length;
+      return localDevStore.getSuppressions((s) => {
+        if (where?.user_id && s.user_id !== where.user_id) return false;
+        if (where?.reason && s.reason !== where.reason) return false;
+        if (where?.created_at?.gte) {
+          const ts = new Date(s.created_at || 0).getTime();
+          if (ts < new Date(where.created_at.gte).getTime()) return false;
+        }
+        return true;
+      }).length;
     },
   };
 
@@ -1116,7 +1138,13 @@ class LocalDevMockDb {
     findMany: async ({ where, take, skip }: any = {}) => {
       let items = localDevStore.getFollowupSequences((s) => {
         if (where?.user_id && s.user_id !== where.user_id) return false;
-        if (where?.campaign_id && s.campaign_id !== where.campaign_id) return false;
+        if (where?.campaign_id) {
+          if (where.campaign_id?.in && Array.isArray(where.campaign_id.in)) {
+            if (!where.campaign_id.in.includes(s.campaign_id)) return false;
+          } else if (s.campaign_id !== where.campaign_id) {
+            return false;
+          }
+        }
         return true;
       });
       if (skip && typeof skip === "number") items = items.slice(skip);
@@ -1152,7 +1180,13 @@ class LocalDevMockDb {
             return false;
           }
         }
-        if (where?.step_no !== undefined && s.step_no !== where.step_no) return false;
+        if (where?.step_no !== undefined) {
+          if (typeof where.step_no === "object" && where.step_no !== null && "gte" in where.step_no) {
+            if (Number(s.step_no) < Number(where.step_no.gte)) return false;
+          } else if (s.step_no !== where.step_no) {
+            return false;
+          }
+        }
         return true;
       });
       if (orderBy?.step_no === "asc") items = [...items].sort((a, b) => a.step_no - b.step_no);
@@ -1203,7 +1237,13 @@ class LocalDevMockDb {
     updateMany: async ({ where, data }: any) => {
       const matches = localDevStore.getCampaignSteps((s: any) => {
         if (where?.campaign_id && s.campaign_id !== where.campaign_id) return false;
-        if (where?.step_no !== undefined && s.step_no !== where.step_no) return false;
+        if (where?.step_no !== undefined) {
+          if (typeof where.step_no === "object" && where.step_no !== null && "gte" in where.step_no) {
+            if (Number(s.step_no) < Number(where.step_no.gte)) return false;
+          } else if (s.step_no !== where.step_no) {
+            return false;
+          }
+        }
         return true;
       });
       for (const existing of matches) {
@@ -1229,7 +1269,13 @@ class LocalDevMockDb {
     count: async ({ where }: any = {}) => {
       return localDevStore.getCampaignSteps((s: any) => {
         if (where?.campaign_id && s.campaign_id !== where.campaign_id) return false;
-        if (where?.step_no !== undefined && s.step_no !== where.step_no) return false;
+        if (where?.step_no !== undefined) {
+          if (typeof where.step_no === "object" && where.step_no !== null && "gte" in where.step_no) {
+            if (Number(s.step_no) < Number(where.step_no.gte)) return false;
+          } else if (s.step_no !== where.step_no) {
+            return false;
+          }
+        }
         return true;
       }).length;
     },
