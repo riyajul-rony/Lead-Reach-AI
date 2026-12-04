@@ -160,6 +160,32 @@ export async function queueEmailSend(
   }
 }
 
+/**
+ * Best-effort removal of pending/delayed BullMQ email-send jobs by jobId.
+ * Safe no-op when Redis is unavailable (e.g. in tests or local non-worker dev).
+ */
+export async function removeQueuedEmailSendJobs(jobIds: string[]): Promise<number> {
+  if (!jobIds || jobIds.length === 0) return 0;
+  let removed = 0;
+  try {
+    const queue = getEmailSendQueue();
+    for (const jobId of jobIds) {
+      try {
+        const job = await queue.getJob(jobId);
+        if (job) {
+          await job.remove();
+          removed++;
+        }
+      } catch {
+        // Job may already be active/completed or Redis unavailable
+      }
+    }
+  } catch {
+    // Redis unavailable
+  }
+  return removed;
+}
+
 let plannerQueue: Queue | null = null;
 export function getPlannerQueue(): Queue {
   if (!plannerQueue) {
