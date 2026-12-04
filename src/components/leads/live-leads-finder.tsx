@@ -27,7 +27,9 @@ import {
   Filter,
   ChevronDown,
   RotateCcw,
+  FolderPlus,
 } from "lucide-react";
+import { SaveToListDialog, type SaveToListResult } from "@/components/leads/save-to-list-dialog";
 import {
   STANDARD_EXPORT_HEADERS,
   generateCsvContent,
@@ -347,6 +349,7 @@ export function LiveLeadsFinder({
   const [leads, setLeads] = useState<ComprehensiveLead[]>([]);
   const [statusMessage, setStatusMessage] = useState("");
   const [copied, setCopied] = useState(false);
+  const [showSaveToListModal, setShowSaveToListModal] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const pollTimerRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -611,6 +614,16 @@ export function LiveLeadsFinder({
     }
     return filteredLeads;
   }, [filteredLeads, selectedLeadKeys, selectedFilteredCount]);
+
+  const saveableLeadIds = useMemo(
+    () =>
+      activeExportLeads
+        .map((l) => l.id)
+        .filter((id): id is string => typeof id === "string" && id.length > 0),
+    [activeExportLeads]
+  );
+  const canSaveToList =
+    saveableLeadIds.length > 0 || (Boolean(activeSearchId) && activeExportLeads.length > 0);
 
   const handleRemoveSelected = () => {
     if (selectedFilteredCount === 0) return;
@@ -1977,6 +1990,23 @@ export function LiveLeadsFinder({
                 : "Export to Google Sheet"}
             </Button>
 
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setShowSaveToListModal(true)}
+              disabled={!canSaveToList}
+              leftIcon={<FolderPlus size={14} />}
+              title={
+                selectedFilteredCount > 0
+                  ? `Save ${selectedFilteredCount} selected leads to a named list`
+                  : "Save results to a named list"
+              }
+            >
+              {selectedFilteredCount > 0
+                ? `Save to list (${selectedFilteredCount})`
+                : "Save to list"}
+            </Button>
+
             {/* 18-Field Data Presence Filter Dropdown */}
             <div className="relative" ref={filterDropdownRef}>
               <button
@@ -2274,6 +2304,16 @@ export function LiveLeadsFinder({
                 title="Export selected leads to Google Sheets"
               >
                 {exportingSheets ? "Exporting..." : `Google Sheet (${selectedFilteredCount})`}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setShowSaveToListModal(true)}
+                disabled={!canSaveToList}
+                leftIcon={<FolderPlus size={13} />}
+                title="Save selected leads to a named list"
+              >
+                Save to list ({selectedFilteredCount})
               </Button>
               <Button
                 variant="outline"
@@ -4635,6 +4675,29 @@ export function LiveLeadsFinder({
             </div>
           </div>
         </div>
+      )}
+
+      {showSaveToListModal && (
+        <SaveToListDialog
+          open={showSaveToListModal}
+          onClose={() => setShowSaveToListModal(false)}
+          leadIds={saveableLeadIds.length > 0 ? saveableLeadIds : undefined}
+          searchId={saveableLeadIds.length === 0 ? activeSearchId : undefined}
+          leadCountLabel={activeExportLeads.length}
+          onSaved={(result: SaveToListResult) => {
+            setStatusMessage(
+              result.addedCount > 0
+                ? `Saved ${result.addedCount} lead${result.addedCount === 1 ? "" : "s"} to list "${result.list.name}"${
+                    result.alreadyInListCount > 0
+                      ? ` (${result.alreadyInListCount} already in list)`
+                      : ""
+                  }.`
+                : `All ${result.totalProcessed} lead${
+                    result.totalProcessed === 1 ? "" : "s"
+                  } already in list "${result.list.name}".`
+            );
+          }}
+        />
       )}
     </div>
   );

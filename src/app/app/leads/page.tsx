@@ -14,6 +14,7 @@ import { requireUser } from "@/server/auth/guards";
 import { isApifyConfigured } from "@/server/providers/leads/apify/config";
 import { getTrialStatus } from "@/server/billing/trial";
 import { listUserLeads, normalizeLeadPageSize } from "@/server/leads/lead-service";
+import { listUserLeadLists } from "@/server/leads/lead-list-service";
 import { GatheredLeadsTable, type GatheredLeadRow } from "@/components/leads/gathered-leads-table";
 import { parsePageParam } from "@/lib/query-params";
 import { PageHeader } from "@/components/ui/page-header";
@@ -84,6 +85,7 @@ export default async function LeadsOverviewPage({
     q?: string;
     source?: string;
     email_status?: string;
+    list_id?: string;
   }>;
 }) {
   const user = await requireUser();
@@ -95,15 +97,18 @@ export default async function LeadsOverviewPage({
   const qFilter = typeof sp.q === "string" ? sp.q : "";
   const sourceFilter = typeof sp.source === "string" ? sp.source : "";
   const emailStatusFilter = typeof sp.email_status === "string" ? sp.email_status : "";
+  const listIdFilter = typeof sp.list_id === "string" ? sp.list_id : "";
 
-  const [leadsResult, searches, configured, trialStatus] = await Promise.all([
+  const [leadsResult, userLists, searches, configured, trialStatus] = await Promise.all([
     listUserLeads(userId, {
       page: currentPage,
       pageSize,
       q: qFilter,
       source: sourceFilter,
       emailStatus: emailStatusFilter,
+      listId: listIdFilter,
     }),
+    listUserLeadLists(userId),
     db.lead_searches.findMany({
       where: { user_id: userId },
       take: 6,
@@ -270,10 +275,12 @@ export default async function LeadsOverviewPage({
         initialTotal={leadsResult.total}
         initialPage={leadsResult.page}
         initialPageSize={leadsResult.pageSize}
+        initialLists={userLists}
         initialFilters={{
           q: qFilter,
           source: sourceFilter,
           emailStatus: emailStatusFilter,
+          listId: listIdFilter,
         }}
       />
     </div>

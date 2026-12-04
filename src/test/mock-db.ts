@@ -1493,6 +1493,13 @@ class LocalDevMockDb {
         if (where?.email === null && l.email !== null && l.email !== undefined) return false;
         if (where?.email?.not === null && (l.email === null || l.email === undefined)) return false;
         if (where?.id?.in && Array.isArray(where.id.in) && !where.id.in.includes(l.id)) return false;
+        if (where?.list_members?.some?.list_id) {
+          const listId = where.list_members.some.list_id;
+          const isMember = localDevStore
+            .getLeadListMembers((m) => m.list_id === listId && m.lead_id === l.id)
+            .length > 0;
+          if (!isMember) return false;
+        }
         if (where?.OR && Array.isArray(where.OR)) {
           const matchesAny = where.OR.some((clause: any) => {
             return Object.entries(clause).every(([field, cond]: [string, any]) => {
@@ -1557,6 +1564,13 @@ class LocalDevMockDb {
         if (where?.email === null && l.email !== null && l.email !== undefined) return false;
         if (where?.email?.not === null && (l.email === null || l.email === undefined)) return false;
         if (where?.id?.in && Array.isArray(where.id.in) && !where.id.in.includes(l.id)) return false;
+        if (where?.list_members?.some?.list_id) {
+          const listId = where.list_members.some.list_id;
+          const isMember = localDevStore
+            .getLeadListMembers((m) => m.list_id === listId && m.lead_id === l.id)
+            .length > 0;
+          if (!isMember) return false;
+        }
         if (where?.OR && Array.isArray(where.OR)) {
           const matchesAny = where.OR.some((clause: any) => {
             return Object.entries(clause).every(([field, cond]: [string, any]) => {
@@ -1567,6 +1581,103 @@ class LocalDevMockDb {
           });
           if (!matchesAny) return false;
         }
+        return true;
+      }).length;
+    },
+  };
+
+  lead_lists = {
+    findMany: async ({ where, include, orderBy }: any = {}) => {
+      let items = localDevStore.getLeadLists((l) => {
+        if (where?.user_id && l.user_id !== where.user_id) return false;
+        if (typeof where?.id === "string" && l.id !== where.id) return false;
+        return true;
+      });
+      if (orderBy?.created_at === "desc") {
+        items = [...items].sort(
+          (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+        );
+      }
+      if (include?._count?.select?.members) {
+        return items.map((l) => ({
+          ...l,
+          _count: {
+            members: localDevStore.getLeadListMembers((m) => m.list_id === l.id).length,
+          },
+        }));
+      }
+      return items;
+    },
+    findFirst: async ({ where }: any = {}) => {
+      return localDevStore.findLeadList((l) => {
+        if (typeof where?.id === "string" && l.id !== where.id) return false;
+        if (where?.id?.not && l.id === where.id.not) return false;
+        if (where?.user_id && l.user_id !== where.user_id) return false;
+        if (where?.name) {
+          if (typeof where.name === "string" && l.name !== where.name) return false;
+          if (where.name?.equals && String(l.name).toLowerCase() !== String(where.name.equals).toLowerCase()) {
+            return false;
+          }
+        }
+        return true;
+      });
+    },
+    findUnique: async ({ where }: any = {}) => {
+      return localDevStore.findLeadList((l) => l.id === where.id);
+    },
+    create: async ({ data }: any) => localDevStore.saveLeadList(data),
+    update: async ({ where, data }: any) => {
+      const existing = localDevStore.findLeadList((l) => l.id === where.id);
+      if (!existing) return null;
+      return localDevStore.saveLeadList({ ...existing, ...data });
+    },
+    delete: async ({ where }: any) => {
+      localDevStore.deleteWhere("lead_lists", (l) => l.id === where.id);
+      return { id: where.id };
+    },
+    deleteMany: async ({ where }: any = {}) => {
+      return localDevStore.deleteWhere("lead_lists", (l) => {
+        if (where?.id && l.id !== where.id) return false;
+        if (where?.user_id && l.user_id !== where.user_id) return false;
+        return true;
+      });
+    },
+  };
+
+  lead_list_members = {
+    findMany: async ({ where }: any = {}) => {
+      return localDevStore.getLeadListMembers((m) => {
+        if (where?.list_id && m.list_id !== where.list_id) return false;
+        if (where?.lead_id && m.lead_id !== where.lead_id) return false;
+        return true;
+      });
+    },
+    createMany: async ({ data }: any) => {
+      const list = Array.isArray(data) ? data : [data];
+      let inserted = 0;
+      for (const item of list) {
+        const res = localDevStore.saveLeadListMember(item);
+        if (res) inserted++;
+      }
+      return { count: inserted };
+    },
+    deleteMany: async ({ where }: any = {}) => {
+      return localDevStore.deleteWhere("lead_list_members", (m) => {
+        if (where?.list_id && m.list_id !== where.list_id) return false;
+        if (where?.lead_id) {
+          if (where.lead_id?.in && Array.isArray(where.lead_id.in)) {
+            if (!where.lead_id.in.includes(m.lead_id)) return false;
+          } else if (m.lead_id !== where.lead_id) {
+            return false;
+          }
+        }
+        return true;
+      });
+    },
+    count: async ({ where }: any = {}) => {
+      return localDevStore.getLeadListMembers((m) => {
+        if (where?.list_id && m.list_id !== where.list_id) return false;
+        if (where?.lead_id && m.lead_id !== where.lead_id) return false;
         return true;
       }).length;
     },

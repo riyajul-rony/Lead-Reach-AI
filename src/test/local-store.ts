@@ -26,6 +26,8 @@ interface StoreSchema {
   suppressions: any[];
   lead_searches: any[];
   leads: any[];
+  lead_lists: any[];
+  lead_list_members: any[];
   admin_audit_logs: any[];
   activity_logs: any[];
   plans: any[];
@@ -70,6 +72,8 @@ function getInitialStore(): StoreSchema {
     suppressions: [],
     lead_searches: [],
     leads: [],
+    lead_lists: [],
+    lead_list_members: [],
     admin_audit_logs: [],
     activity_logs: [],
     plans: [],
@@ -1663,13 +1667,27 @@ export const localDevStore = {
     });
     const before = arr.length;
     (store as any)[table] = kept;
-    if (table === "leads" && removedIds.size > 0 && Array.isArray(store.campaign_recipients)) {
-      // Mimic ON DELETE SET NULL on campaign_recipients.lead_id
-      for (const rec of store.campaign_recipients) {
-        if (rec.lead_id && removedIds.has(rec.lead_id)) {
-          rec.lead_id = null;
+    if (table === "leads" && removedIds.size > 0) {
+      if (Array.isArray(store.campaign_recipients)) {
+        // Mimic ON DELETE SET NULL on campaign_recipients.lead_id
+        for (const rec of store.campaign_recipients) {
+          if (rec.lead_id && removedIds.has(rec.lead_id)) {
+            rec.lead_id = null;
+          }
         }
       }
+      if (Array.isArray(store.lead_list_members)) {
+        // Mimic ON DELETE CASCADE on lead_list_members.lead_id
+        store.lead_list_members = store.lead_list_members.filter(
+          (m) => !removedIds.has(m.lead_id)
+        );
+      }
+    }
+    if (table === "lead_lists" && removedIds.size > 0 && Array.isArray(store.lead_list_members)) {
+      // Deleting a list cascades ONLY to lead_list_members, NEVER to leads
+      store.lead_list_members = store.lead_list_members.filter(
+        (m) => !removedIds.has(m.list_id)
+      );
     }
     saveStore();
     return { count: before - kept.length };
@@ -1726,6 +1744,63 @@ export const localDevStore = {
       ...item,
     };
     store.outreach_templates.unshift(created);
+    saveStore();
+    return created;
+  },
+
+  // --- Lead Lists & Members ---
+  getLeadLists: (filter?: (item: any) => boolean) => {
+    const store = loadStore();
+    if (!store.lead_lists) store.lead_lists = [];
+    return filter ? store.lead_lists.filter(filter) : store.lead_lists;
+  },
+  findLeadList: (filter: (item: any) => boolean) => {
+    const store = loadStore();
+    if (!store.lead_lists) store.lead_lists = [];
+    return store.lead_lists.find(filter) || null;
+  },
+  saveLeadList: (item: any) => {
+    const store = loadStore();
+    if (!store.lead_lists) store.lead_lists = [];
+    const now = new Date().toISOString();
+    const idx = store.lead_lists.findIndex((l) => l.id === item.id);
+    if (idx >= 0) {
+      store.lead_lists[idx] = {
+        ...store.lead_lists[idx],
+        ...item,
+        updated_at: now,
+      };
+      saveStore();
+      return store.lead_lists[idx];
+    }
+    const created = {
+      id: item.id || `ll-${Math.random().toString(36).slice(2, 10)}`,
+      created_at: item.created_at || now,
+      updated_at: item.updated_at || now,
+      ...item,
+    };
+    store.lead_lists.unshift(created);
+    saveStore();
+    return created;
+  },
+  getLeadListMembers: (filter?: (item: any) => boolean) => {
+    const store = loadStore();
+    if (!store.lead_list_members) store.lead_list_members = [];
+    return filter ? store.lead_list_members.filter(filter) : store.lead_list_members;
+  },
+  saveLeadListMember: (item: any) => {
+    const store = loadStore();
+    if (!store.lead_list_members) store.lead_list_members = [];
+    const exists = store.lead_list_members.some(
+      (m) => m.list_id === item.list_id && m.lead_id === item.lead_id
+    );
+    if (exists) return null;
+    const created = {
+      id: item.id || `llm-${Math.random().toString(36).slice(2, 10)}`,
+      added_at: item.added_at || new Date().toISOString(),
+      ...item,
+    };
+    store.lead_list_members.push(created);
     saveStore();
     return created;
   },

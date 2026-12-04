@@ -363,6 +363,7 @@ model users {
   assets                assets[]
   lead_searches         lead_searches[]
   leads                 leads[]
+  lead_lists            lead_lists[]
   export_jobs           export_jobs[]
   suppressions          suppressions[]
   outreach_campaigns    outreach_campaigns[]
@@ -801,12 +802,41 @@ model leads {
   user          users          @relation(fields: [user_id], references: [id], onDelete: Cascade)
   search        lead_searches? @relation(fields: [search_id], references: [id], onDelete: SetNull)
   recipients    campaign_recipients[]
+  list_members  lead_list_members[]
 
   @@unique([user_id, dedupe_key])
   @@index([user_id, search_id])
   @@index([user_id, email])
   @@index([user_id, status])
   @@index([user_id, collected_at(sort: Desc)])
+}
+
+model lead_lists {
+  id         String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id    String              @db.Uuid
+  name       String
+  created_at DateTime            @default(now()) @db.Timestamptz
+  updated_at DateTime            @updatedAt @db.Timestamptz
+
+  user       users               @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  members    lead_list_members[]
+
+  @@unique([user_id, name])
+  @@index([user_id, created_at(sort: Desc)])
+}
+
+model lead_list_members {
+  id       String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  list_id  String     @db.Uuid
+  lead_id  String     @db.Uuid
+  added_at DateTime   @default(now()) @db.Timestamptz
+
+  list     lead_lists @relation(fields: [list_id], references: [id], onDelete: Cascade)
+  lead     leads      @relation(fields: [lead_id], references: [id], onDelete: Cascade)
+
+  @@unique([list_id, lead_id])
+  @@index([list_id])
+  @@index([lead_id])
 }
 
 model apify_usage_logs {
