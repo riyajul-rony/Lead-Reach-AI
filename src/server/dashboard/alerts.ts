@@ -96,7 +96,7 @@ export async function getDashboardAlerts(
     activeCampaigns,
     pendingApprovalsCount,
     sent7dCount,
-    bounced7dCount,
+    bouncedRecipients7d,
     unsub7dCount,
     limitsAndUsage,
   ] = await Promise.all([
@@ -153,12 +153,18 @@ export async function getDashboardAlerts(
         sent_at: { gte: sevenDaysAgo },
       },
     }),
-    db.campaign_recipients.count({
+    db.campaign_recipients.findMany({
       where: {
         user_id: userId,
         status: "bounced" as any,
-        updated_at: { gte: sevenDaysAgo },
       },
+      select: {
+        last_sent_at: true,
+        sent_at: true,
+        created_at: true,
+      },
+      orderBy: { created_at: "desc" },
+      take: 500,
     }),
     db.suppressions.count({
       where: {
@@ -328,6 +334,17 @@ export async function getDashboardAlerts(
   }
 
   // 4. Bounce or unsubscribe spikes (7-day window)
+  const bounced7dCount = (
+    bouncedRecipients7d as Array<{
+      last_sent_at?: Date | string | null;
+      sent_at?: Date | string | null;
+      created_at?: Date | string | null;
+    }>
+  ).filter((r) => {
+    const ts = new Date(r.last_sent_at || r.sent_at || r.created_at || 0).getTime();
+    return ts >= sevenDaysAgo.getTime();
+  }).length;
+
   if (bounced7dCount >= 5 && (sent7dCount === 0 || bounced7dCount / sent7dCount >= 0.05)) {
     const rate =
       sent7dCount > 0 ? `${((bounced7dCount / sent7dCount) * 100).toFixed(1)}%` : "high";

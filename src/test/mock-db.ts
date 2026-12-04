@@ -792,6 +792,10 @@ class LocalDevMockDb {
         items = [...items].sort(
           (a, b) => new Date(a.next_followup_at || 0).getTime() - new Date(b.next_followup_at || 0).getTime()
         );
+      } else if (orderBy?.created_at === "desc") {
+        items = [...items].sort(
+          (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+        );
       }
       if (take && typeof take === "number") {
         items = items.slice(0, take);

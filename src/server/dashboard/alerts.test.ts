@@ -152,7 +152,8 @@ describe("Prompt 31: Real Dashboard Operational Alerts & Severity Sorting", () =
           campaign_id: campaign.id,
           email: `bounced${i}@bad.example`,
           status: "bounced",
-          updated_at: new Date(now.getTime() - 1 * 24 * 60 * 60 * 1000),
+          sent_at: new Date(now.getTime() - 1 * 24 * 60 * 60 * 1000),
+          created_at: new Date(now.getTime() - 1 * 24 * 60 * 60 * 1000),
         },
       });
     }
