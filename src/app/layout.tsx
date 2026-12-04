@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { getSiteBranding } from "@/server/branding";
 import { getMetadataBase } from "@/lib/site-url";
+import { resolveServerTheme, THEME_PRE_PAINT_SCRIPT } from "@/lib/theme";
 import "./globals.css";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -56,10 +57,7 @@ export default async function RootLayout({
     cookies(),
     getSiteBranding(),
   ]);
-  const themeCookie =
-    cookieStore.get("leadreach_theme")?.value ||
-    cookieStore.get("autohub_theme")?.value;
-  const initialTheme = themeCookie === "light" ? "light" : "dark";
+  const initialTheme = resolveServerTheme(cookieStore);
 
   return (
     <html
@@ -84,7 +82,7 @@ export default async function RootLayout({
         )}
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{var t=localStorage.getItem('leadreach_theme')||localStorage.getItem('autohub_theme');var theme=(t==='light')?'light':'dark';document.documentElement.setAttribute('data-theme',theme);}catch(e){document.documentElement.setAttribute('data-theme','dark');}})();`,
+            __html: THEME_PRE_PAINT_SCRIPT,
           }}
         />
       </head>
