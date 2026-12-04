@@ -18,17 +18,23 @@ const IMAGE_STYLES = ["Photorealistic", "Illustration", "Minimal", "Flat/Vector"
 export function CampaignSetupForm({
   provider,
   trialExpired = false,
+  initialHasSystemOpenAiKey = false,
+  initialApiKeys = [],
 }: {
   provider: string;
   trialExpired?: boolean;
+  initialHasSystemOpenAiKey?: boolean;
+  initialApiKeys?: any[];
 }) {
   const router = useRouter();
 
   // Connected accounts & API keys
   const [accounts, setAccounts] = useState<any[]>([]);
   const [selectedAccountId, setSelectedAccountId] = useState<string>("");
-  const [apiKeys, setApiKeys] = useState<any[]>([]);
-  const [selectedKeyId, setSelectedKeyId] = useState<string>("");
+  const [apiKeys, setApiKeys] = useState<any[]>(initialApiKeys);
+  const [hasSystemOpenAiKey, setHasSystemOpenAiKey] = useState(initialHasSystemOpenAiKey);
+  const [selectedKeyId, setSelectedKeyId] = useState<string>(initialApiKeys[0]?.id || "");
+  const isAiConfigured = apiKeys.length > 0 || hasSystemOpenAiKey;
 
   // Campaign fields
   const [name, setName] = useState("Daily Brand Tips & Updates");
@@ -54,6 +60,8 @@ export function CampaignSetupForm({
     hashtags: string[];
     imagePrompt: string;
     imageUrl?: string;
+    isAiConfigured?: boolean;
+    previewMode?: "ai" | "sample";
   } | null>(null);
 
   // Submit state
@@ -76,15 +84,19 @@ export function CampaignSetupForm({
       })
       .catch(() => {});
 
-    // 2. Load API keys (filter for OpenAI provider)
+    // 2. Load API keys (filter for OpenAI provider) and check if a system OpenAI key is configured
     fetch("/api/v1/api-keys")
       .then((res) => res.json())
       .then((data) => {
+        if (typeof data.hasSystemOpenAiKey === "boolean") {
+          setHasSystemOpenAiKey(data.hasSystemOpenAiKey);
+        }
         if (data.data && data.data.length > 0) {
           const openaiKeys = data.data.filter((k: any) => k.provider === "openai");
-          const keysToUse = openaiKeys.length > 0 ? openaiKeys : data.data;
-          setApiKeys(keysToUse);
-          setSelectedKeyId(keysToUse[0].id);
+          setApiKeys(openaiKeys);
+          if (openaiKeys.length > 0) {
+            setSelectedKeyId(openaiKeys[0].id);
+          }
         }
       })
       .catch(() => {});
@@ -111,7 +123,7 @@ export function CampaignSetupForm({
 
       const data = await res.json();
       if (!res.ok || data.error) {
-        throw new Error(data.error || "Failed to generate AI preview");
+        throw new Error(data.error || "Failed to generate preview");
       }
 
       setPreviewResult(data.data);
@@ -213,7 +225,7 @@ export function CampaignSetupForm({
           <div className="rounded-xl border border-border bg-surface p-5 space-y-4">
             <h2 className="text-sm font-semibold text-fg flex items-center gap-2">
               <Link2 size={16} className="text-muted" />
-              1. Connected Account & AI Model
+              1. Connected Account &amp; Content Settings
             </h2>
 
             <div className="grid gap-4 sm:grid-cols-2">
@@ -280,19 +292,44 @@ export function CampaignSetupForm({
                     Manage Keys →
                   </Link>
                 </label>
-                <select
-                  className="input text-xs h-9 w-full"
-                  value={selectedKeyId}
-                  onChange={(e) => setSelectedKeyId(e.target.value)}
-                >
-                  <option value="" className="bg-surface">Default System Key / Demo AI</option>
-                  {apiKeys.map((k) => (
-                    <option key={k.id} value={k.id} className="bg-surface">
-                      {k.label} (ends in ...{k.key_last4})
-                    </option>
-                  ))}
-                </select>
-                <p className="text-[11px] text-muted mt-1">Used to craft unique social copy and image prompts.</p>
+                {isAiConfigured ? (
+                  <>
+                    <select
+                      className="input text-xs h-9 w-full"
+                      value={selectedKeyId}
+                      onChange={(e) => setSelectedKeyId(e.target.value)}
+                    >
+                      {hasSystemOpenAiKey && (
+                        <option value="" className="bg-surface">
+                          Default System Key
+                        </option>
+                      )}
+                      {apiKeys.map((k) => (
+                        <option key={k.id} value={k.id} className="bg-surface">
+                          {k.label} (ends in ...{k.key_last4})
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[11px] text-muted mt-1">
+                      Used to craft unique post copy and visual prompts.
+                    </p>
+                  </>
+                ) : (
+                  <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs space-y-1">
+                    <span className="font-medium text-fg block">
+                      Sample preview (AI not configured)
+                    </span>
+                    <p className="text-[11px] text-muted">
+                      No OpenAI API key is configured. Add one to enable live caption and image generation.
+                    </p>
+                    <Link
+                      href="/app/settings/api-keys"
+                      className="text-[11px] font-medium text-brand hover:underline inline-block"
+                    >
+                      Go to API Keys settings →
+                    </Link>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -460,7 +497,13 @@ export function CampaignSetupForm({
               }
               icon={<Eye size={14} />}
             >
-              {previewLoading ? "Generating AI Preview..." : "Preview AI Generation"}
+              {previewLoading
+                ? isAiConfigured
+                  ? "Generating Preview..."
+                  : "Loading Sample..."
+                : isAiConfigured
+                ? "Generate Preview"
+                : "Generate Sample Preview"}
             </Button>
 
             <Button
@@ -484,17 +527,38 @@ export function CampaignSetupForm({
         </form>
       </div>
 
-      {/* Live AI Preview Card */}
+      {/* Post Preview Card */}
       <div>
         <div className="rounded-xl border border-border bg-surface p-5 space-y-4 sticky top-6">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-fg flex items-center gap-1.5 uppercase tracking-wider">
-              <Sparkles size={13} className="text-primary" /> Live AI Preview
+              {isAiConfigured || previewResult?.previewMode === "ai" ? (
+                <>
+                  <Sparkles size={13} className="text-primary" /> Post Preview
+                </>
+              ) : (
+                <>
+                  <Eye size={13} className="text-muted" /> Sample preview (AI not configured)
+                </>
+              )}
             </span>
             <Badge variant="neutral" size="sm" className="font-mono text-[10px]">
               {provider.toUpperCase()}
             </Badge>
           </div>
+
+          {(!isAiConfigured || previewResult?.previewMode === "sample") && (
+            <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-muted flex flex-col gap-1">
+              <span className="font-medium text-fg">Sample preview (AI not configured)</span>
+              <span>
+                Add an OpenAI key in{" "}
+                <Link href="/app/settings/api-keys" className="text-brand underline font-medium">
+                  API Keys settings
+                </Link>{" "}
+                to generate custom captions and images.
+              </span>
+            </div>
+          )}
 
           {previewResult ? (
             <div className="space-y-3.5 animate-in fade-in duration-200">
@@ -502,7 +566,7 @@ export function CampaignSetupForm({
                 <div className="rounded-lg overflow-hidden border border-border aspect-square bg-bgSubtle relative">
                   <img
                     src={previewResult.imageUrl}
-                    alt="AI Generated Social Media"
+                    alt="Social Media Preview"
                     className="w-full h-full object-cover"
                   />
                   <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/70 backdrop-blur-sm text-[10px] text-white">
@@ -524,11 +588,21 @@ export function CampaignSetupForm({
             </div>
           ) : (
             <div className="text-center py-10 px-4 rounded-lg bg-bgSubtle border border-border text-xs text-muted space-y-2.5">
-              <Sparkles size={24} className="mx-auto text-muted/60" />
+              <Eye size={24} className="mx-auto text-muted/60" />
               <p className="font-medium text-fg">No preview generated yet</p>
-              <p className="text-[11px] leading-relaxed">
-                Click <strong>&quot;Preview AI Generation&quot;</strong> to see how OpenAI formats your caption, hashtags, and visual media before launching.
-              </p>
+              {isAiConfigured ? (
+                <p className="text-[11px] leading-relaxed">
+                  Click <strong>&quot;Generate Preview&quot;</strong> to preview your formatted caption, hashtags, and visual before launching.
+                </p>
+              ) : (
+                <p className="text-[11px] leading-relaxed">
+                  Click <strong>&quot;Generate Sample Preview&quot;</strong> for a layout sample, or configure a key on{" "}
+                  <Link href="/app/settings/api-keys" className="text-brand underline">
+                    API Keys settings
+                  </Link>
+                  .
+                </p>
+              )}
             </div>
           )}
         </div>
