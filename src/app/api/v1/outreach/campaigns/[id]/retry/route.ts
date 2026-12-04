@@ -4,6 +4,7 @@ import { db } from "@/server/db";
 import { queueEmailDispatch } from "@/server/queues";
 import { assertTrialActive, isTrialExpiredError } from "@/server/billing/trial";
 import { trialExpiredJsonResponse } from "@/server/billing/trial-response";
+import { isPrismaInvalidUuidError, shouldRejectInvalidUuid } from "@/lib/route-id";
 
 export async function POST(
   _req: NextRequest,
@@ -24,9 +25,21 @@ export async function POST(
   }
 
   const { id } = await params;
-  const campaign = await db.outreach_campaigns.findFirst({
-    where: { id, user_id: session.user.id },
-  });
+  if (shouldRejectInvalidUuid(id)) {
+    return NextResponse.json({ error: "Campaign not found" }, { status: 404 });
+  }
+
+  let campaign: any = null;
+  try {
+    campaign = await db.outreach_campaigns.findFirst({
+      where: { id, user_id: session.user.id },
+    });
+  } catch (err) {
+    if (isPrismaInvalidUuidError(err)) {
+      return NextResponse.json({ error: "Campaign not found" }, { status: 404 });
+    }
+    throw err;
+  }
 
   if (!campaign) {
     return NextResponse.json({ error: "Campaign not found" }, { status: 404 });

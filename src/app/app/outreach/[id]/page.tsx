@@ -1,6 +1,5 @@
-import Link from "next/link";
 import { Suspense } from "react";
-import { ArrowLeft } from "lucide-react";
+import { notFound } from "next/navigation";
 import { requireUser } from "@/server/auth/guards";
 import { getCampaignDetails } from "@/server/email/campaign-service";
 import { CampaignDetailClient } from "./campaign-detail-client";
@@ -22,15 +21,7 @@ export default async function OutreachCampaignDetailPage({
   const initialData = await getCampaignDetails(user.id, id);
 
   if (!initialData) {
-    return (
-      <div className="mx-auto max-w-6xl py-12 text-center space-y-4">
-        <h2 className="text-xl font-bold">Campaign Not Found</h2>
-        <p className="text-xs text-muted">The requested campaign does not exist or you do not have permission.</p>
-        <Link href="/app/outreach" className="btn btn-ghost text-xs">
-          <ArrowLeft size={14} /> Back to Campaigns
-        </Link>
-      </div>
-    );
+    notFound();
   }
 
   return (

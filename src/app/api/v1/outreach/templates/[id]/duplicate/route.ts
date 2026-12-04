@@ -22,11 +22,8 @@ export async function POST(
     const template = await duplicateOutreachTemplate(session.user.id, id, workspaceId);
     return NextResponse.json({ data: { template } }, { status: 201 });
   } catch (err: any) {
-    if (err instanceof TemplateWorkspaceForbiddenError) {
-      return NextResponse.json({ error: err.message }, { status: 403 });
-    }
-    if (err instanceof TemplateNotFoundError) {
-      return NextResponse.json({ error: err.message }, { status: 404 });
+    if (err instanceof TemplateNotFoundError || err instanceof TemplateWorkspaceForbiddenError) {
+      return NextResponse.json({ error: "Template not found." }, { status: 404 });
     }
     return NextResponse.json({ error: err?.message || "Failed to duplicate template" }, { status: 500 });
   }

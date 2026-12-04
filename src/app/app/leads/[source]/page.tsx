@@ -1,10 +1,13 @@
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { ArrowLeft, AlertTriangle } from "lucide-react";
 import { LiveLeadsFinder } from "@/components/leads/live-leads-finder";
 import { requireUser } from "@/server/auth/guards";
 import { isApifyConfigured } from "@/server/providers/leads/apify/config";
 import { getTrialStatus } from "@/server/billing/trial";
 import { PageHeader } from "@/components/ui/page-header";
+
+const ALLOWED_LEAD_SOURCES = new Set(["google_maps", "meta_ads", "linkedin"]);
 
 export default async function LeadSearchSourcePage({
   params,
@@ -13,6 +16,9 @@ export default async function LeadSearchSourcePage({
 }) {
   const user = await requireUser();
   const { source } = await params;
+  if (!ALLOWED_LEAD_SOURCES.has(source)) {
+    notFound();
+  }
   const sourceName = source.replace("_", " ").toUpperCase();
   const [configured, trialStatus] = await Promise.all([
     isApifyConfigured(),

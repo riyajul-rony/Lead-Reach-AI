@@ -4,6 +4,7 @@ import {
   createOutreachTemplate,
   createTemplateInputSchema,
   listOutreachTemplates,
+  TemplateNotFoundError,
   TemplateWorkspaceForbiddenError,
 } from "@/server/email/template-library-service";
 
@@ -28,8 +29,8 @@ export async function GET(req: NextRequest) {
     });
     return NextResponse.json({ data });
   } catch (err: any) {
-    if (err instanceof TemplateWorkspaceForbiddenError) {
-      return NextResponse.json({ error: err.message }, { status: 403 });
+    if (err instanceof TemplateNotFoundError || err instanceof TemplateWorkspaceForbiddenError) {
+      return NextResponse.json({ error: err.message }, { status: 404 });
     }
     return NextResponse.json({ error: err?.message || "Failed to load templates" }, { status: 500 });
   }
@@ -60,8 +61,8 @@ export async function POST(req: NextRequest) {
     const template = await createOutreachTemplate(session.user.id, parsed.data);
     return NextResponse.json({ data: { template } }, { status: 201 });
   } catch (err: any) {
-    if (err instanceof TemplateWorkspaceForbiddenError) {
-      return NextResponse.json({ error: err.message }, { status: 403 });
+    if (err instanceof TemplateNotFoundError || err instanceof TemplateWorkspaceForbiddenError) {
+      return NextResponse.json({ error: err.message }, { status: 404 });
     }
     return NextResponse.json({ error: err?.message || "Failed to save template" }, { status: 500 });
   }

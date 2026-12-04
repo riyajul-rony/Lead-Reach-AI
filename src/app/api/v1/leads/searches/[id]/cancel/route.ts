@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/server/auth/session";
 import { db, scoped } from "@/server/db";
+import { isPrismaInvalidUuidError, shouldRejectInvalidUuid } from "@/lib/route-id";
 
 export async function POST(
   req: NextRequest,
@@ -12,9 +13,21 @@ export async function POST(
   }
 
   const { id } = await params;
-  const search = await db.lead_searches.findFirst({
-    where: scoped(session.user.id, { id }),
-  });
+  if (shouldRejectInvalidUuid(id)) {
+    return NextResponse.json({ error: "Search record not found" }, { status: 404 });
+  }
+
+  let search: any = null;
+  try {
+    search = await db.lead_searches.findFirst({
+      where: scoped(session.user.id, { id }),
+    });
+  } catch (err) {
+    if (isPrismaInvalidUuidError(err)) {
+      return NextResponse.json({ error: "Search record not found" }, { status: 404 });
+    }
+    throw err;
+  }
 
   if (!search) {
     return NextResponse.json({ error: "Search record not found" }, { status: 404 });

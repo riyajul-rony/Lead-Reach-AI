@@ -1,10 +1,11 @@
 import { z } from "zod";
 import { db } from "@/server/db";
 import { getOrCreateDefaultWorkspace } from "@/server/workspace/settings";
+import { isPrismaInvalidUuidError, shouldRejectInvalidUuid } from "@/lib/route-id";
 
 export class TemplateWorkspaceForbiddenError extends Error {
-  status = 403;
-  constructor(message = "You do not have access to this workspace.") {
+  status = 404;
+  constructor(message = "Template not found.") {
     super(message);
     this.name = "TemplateWorkspaceForbiddenError";
   }
@@ -114,14 +115,24 @@ export async function resolveOwnedWorkspaceId(
   requestedWorkspaceId?: string | null
 ): Promise<string> {
   if (requestedWorkspaceId && requestedWorkspaceId.trim()) {
-    const owned = await db.workspaces.findFirst({
-      where: { id: requestedWorkspaceId.trim(), user_id: userId },
-      select: { id: true },
-    });
+    const trimmedWsId = requestedWorkspaceId.trim();
+    if (shouldRejectInvalidUuid(trimmedWsId)) {
+      throw new TemplateNotFoundError("Workspace not found.");
+    }
+    let owned: { id: string } | null = null;
+    try {
+      owned = await db.workspaces.findFirst({
+        where: { id: trimmedWsId, user_id: userId },
+        select: { id: true },
+      });
+    } catch (err) {
+      if (isPrismaInvalidUuidError(err)) {
+        throw new TemplateNotFoundError("Workspace not found.");
+      }
+      throw err;
+    }
     if (!owned) {
-      throw new TemplateWorkspaceForbiddenError(
-        "Workspace not found or does not belong to your account."
-      );
+      throw new TemplateNotFoundError("Workspace not found.");
     }
     return owned.id;
   }
@@ -135,33 +146,50 @@ async function assertTemplateWorkspaceOwnership(
   templateId: string,
   requestedWorkspaceId?: string | null
 ) {
+  if (shouldRejectInvalidUuid(templateId)) {
+    throw new TemplateNotFoundError();
+  }
+
   if (requestedWorkspaceId && requestedWorkspaceId.trim()) {
     await resolveOwnedWorkspaceId(userId, requestedWorkspaceId);
   }
 
-  const existing = await db.outreach_templates.findUnique({
-    where: { id: templateId },
-    select: TEMPLATE_SELECT,
-  });
+  let existing: any = null;
+  try {
+    existing = await db.outreach_templates.findUnique({
+      where: { id: templateId },
+      select: TEMPLATE_SELECT,
+    });
+  } catch (err) {
+    if (isPrismaInvalidUuidError(err)) {
+      throw new TemplateNotFoundError();
+    }
+    throw err;
+  }
 
-  if (!existing) {
+  if (!existing || existing.user_id !== userId) {
     throw new TemplateNotFoundError();
   }
 
-  if (existing.user_id !== userId) {
-    throw new TemplateWorkspaceForbiddenError("You do not have permission to access this template.");
+  let ownedWs: { id: string } | null = null;
+  try {
+    ownedWs = await db.workspaces.findFirst({
+      where: { id: existing.workspace_id, user_id: userId },
+      select: { id: true },
+    });
+  } catch (err) {
+    if (isPrismaInvalidUuidError(err)) {
+      throw new TemplateNotFoundError();
+    }
+    throw err;
   }
 
-  const ownedWs = await db.workspaces.findFirst({
-    where: { id: existing.workspace_id, user_id: userId },
-    select: { id: true },
-  });
   if (!ownedWs) {
-    throw new TemplateWorkspaceForbiddenError("Template workspace ownership check failed.");
+    throw new TemplateNotFoundError();
   }
 
   if (requestedWorkspaceId && requestedWorkspaceId.trim() && existing.workspace_id !== requestedWorkspaceId.trim()) {
-    throw new TemplateWorkspaceForbiddenError("Template belongs to a different workspace.");
+    throw new TemplateNotFoundError();
   }
 
   return existing;

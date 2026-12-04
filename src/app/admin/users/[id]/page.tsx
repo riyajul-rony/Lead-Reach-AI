@@ -30,6 +30,7 @@ import { AccountLimitOverrideControl } from "./account-limit-override-control";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { isPrismaInvalidUuidError, shouldRejectInvalidUuid } from "@/lib/route-id";
 
 export const metadata = {
   title: "User Profile & Tenant Inspection — Lead Reach AI Admin",
@@ -44,29 +45,41 @@ export default async function UserDetailPage({ params }: UserDetailPageProps) {
   const currentAdmin = await requirePermission("users.read");
   const { id: userId } = await params;
 
+  if (shouldRejectInvalidUuid(userId)) {
+    notFound();
+  }
+
   // 1. Fetch user core record
-  const user = await db.users.findUnique({
-    where: { id: userId },
-    select: {
-      id: true,
-      email: true,
-      name: true,
-      role: true,
-      status: true,
-      plan: true,
-      trial_exempt: true,
-      business_name: true,
-      business_category: true,
-      country: true,
-      timezone: true,
-      goals: true,
-      email_verified_at: true,
-      onboarded_at: true,
-      created_at: true,
-      last_login_at: true,
-      deletion_requested_at: true,
-    },
-  });
+  let user: any = null;
+  try {
+    user = await db.users.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        role: true,
+        status: true,
+        plan: true,
+        trial_exempt: true,
+        business_name: true,
+        business_category: true,
+        country: true,
+        timezone: true,
+        goals: true,
+        email_verified_at: true,
+        onboarded_at: true,
+        created_at: true,
+        last_login_at: true,
+        deletion_requested_at: true,
+      },
+    });
+  } catch (err) {
+    if (isPrismaInvalidUuidError(err)) {
+      notFound();
+    }
+    throw err;
+  }
 
   if (!user) {
     notFound();
