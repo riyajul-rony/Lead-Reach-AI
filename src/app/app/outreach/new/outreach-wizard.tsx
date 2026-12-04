@@ -144,13 +144,68 @@ const STEP_LABELS = [
 
 const DRAFT_STORAGE_KEY = "leadreach_outreach_wizard_draft_v2";
 
-export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolean } = {}) {
+export interface DraftCampaignWizardData {
+  id: string;
+  name: string;
+  mode: "ai" | "custom";
+  status: string;
+  recipientSource: string;
+  sourceRef?: Record<string, any>;
+  subjectTemplate: string;
+  bodyTemplate: string;
+  aiConfig?: {
+    goalOrOffer?: string;
+    tone?: string;
+    textModel?: string;
+  };
+  sendWindow?: {
+    startHour?: number;
+    endHour?: number;
+  };
+  timezone: string;
+  jitterMinSec?: number;
+  jitterMaxSec?: number;
+  trackingOpen: boolean;
+  trackingClick: boolean;
+  trackingDomainId?: string;
+  presetMode?: "safe" | "balanced" | "aggressive" | "custom";
+  daysOfWeek?: number[];
+  senderAccountIds: string[];
+  steps: FollowupStepData[];
+  variants: Array<{
+    step_no: number;
+    label: string;
+    subject_template: string;
+    body_template: string;
+    weight: number;
+  }>;
+  recipients: Recipient[];
+}
+
+export interface OutreachWizardProps {
+  trialExpired?: boolean;
+  initialDraftCampaign?: DraftCampaignWizardData | null;
+}
+
+export function OutreachWizard({
+  trialExpired = false,
+  initialDraftCampaign = null,
+}: OutreachWizardProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const draftCampaignId = initialDraftCampaign?.id || null;
   const initialTemplateId = searchParams.get("template_id") || "";
-  const initialMode =
-    searchParams.get("mode") === "custom" || Boolean(initialTemplateId) ? "custom" : "ai";
+  const initialMode: "ai" | "custom" = initialDraftCampaign
+    ? initialDraftCampaign.mode
+    : searchParams.get("mode") === "custom" || Boolean(initialTemplateId)
+      ? "custom"
+      : "ai";
   const initialSearchId = searchParams.get("search_id") || "";
+
+  const excludedLeadsCount = Number(searchParams.get("excluded_leads") || 0);
+  const excludedMailboxesCount = Number(searchParams.get("excluded_mailboxes") || 0);
+  const excludedMailboxNames = searchParams.get("excluded_mailbox_names") || "";
+  const [duplicateNoticeDismissed, setDuplicateNoticeDismissed] = useState(false);
 
   // Core Wizard Step State
   const [currentStep, setCurrentStep] = useState(1);
@@ -158,43 +213,63 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
 
   // Step 1: Campaign Name & Type
   const [campaignName, setCampaignName] = useState(
-    "Cold Outreach Campaign " + new Date().toLocaleDateString()
+    initialDraftCampaign?.name || "Cold Outreach Campaign " + new Date().toLocaleDateString()
   );
   const [mode, setMode] = useState<"ai" | "custom">(initialMode);
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
 
   // Advanced Settings
-  const [timezone, setTimezone] = useState("Asia/Dhaka");
-  const [startHour, setStartHour] = useState(9);
-  const [endHour, setEndHour] = useState(18);
-  const [daysOfWeek, setDaysOfWeek] = useState<number[]>([1, 2, 3, 4, 5]);
-  const [trackingOpen, setTrackingOpen] = useState(false);
-  const [trackingClick, setTrackingClick] = useState(false);
-  const [trackingDomainId, setTrackingDomainId] = useState("");
+  const [timezone, setTimezone] = useState(initialDraftCampaign?.timezone || "Asia/Dhaka");
+  const [startHour, setStartHour] = useState(initialDraftCampaign?.sendWindow?.startHour ?? 9);
+  const [endHour, setEndHour] = useState(initialDraftCampaign?.sendWindow?.endHour ?? 18);
+  const [daysOfWeek, setDaysOfWeek] = useState<number[]>(
+    initialDraftCampaign?.daysOfWeek && initialDraftCampaign.daysOfWeek.length > 0
+      ? initialDraftCampaign.daysOfWeek
+      : [1, 2, 3, 4, 5]
+  );
+  const [trackingOpen, setTrackingOpen] = useState(Boolean(initialDraftCampaign?.trackingOpen));
+  const [trackingClick, setTrackingClick] = useState(Boolean(initialDraftCampaign?.trackingClick));
+  const [trackingDomainId, setTrackingDomainId] = useState(initialDraftCampaign?.trackingDomainId || "");
   const [trackingDomains, setTrackingDomains] = useState<Array<{ id: string; domain: string; is_default?: boolean }>>([]);
   const [physicalAddress, setPhysicalAddress] = useState("");
   const [showRawPreview, setShowRawPreview] = useState(false);
   const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Step 2: Leads & Recipients
+  const initialRecSource = initialDraftCampaign?.recipientSource;
   const [recipientSource, setRecipientSource] = useState<"paste" | "leads" | "csv" | "sheet">(
-    "leads"
+    initialRecSource === "csv" || initialRecSource === "sheet" || initialRecSource === "paste"
+      ? initialRecSource
+      : "leads"
   );
   const [pastedLeadsText, setPastedLeadsText] = useState("");
-  const [recipients, setRecipients] = useState<Recipient[]>([]);
-  const [sourceRef, setSourceRef] = useState<Record<string, any>>({});
-  const [validationSummary, setValidationSummary] = useState<ValidationSummaryData>({
-    total: 0,
-    valid: 0,
-    duplicates: 0,
-    suppressed: 0,
-    invalidSyntax: 0,
+  const [recipients, setRecipients] = useState<Recipient[]>(initialDraftCampaign?.recipients || []);
+  const [sourceRef, setSourceRef] = useState<Record<string, any>>(initialDraftCampaign?.sourceRef || {});
+  const [validationSummary, setValidationSummary] = useState<ValidationSummaryData>(() => {
+    const count = initialDraftCampaign?.recipients?.length || 0;
+    return {
+      total: count,
+      valid: count,
+      duplicates: 0,
+      suppressed: 0,
+      invalidSyntax: 0,
+    };
   });
-  const [previewItems, setPreviewItems] = useState<PreviewItemData[]>([]);
+  const [previewItems, setPreviewItems] = useState<PreviewItemData[]>(() =>
+    (initialDraftCampaign?.recipients || []).slice(0, 15).map((r) => ({
+      email: r.email,
+      name: r.name || "",
+      company: r.company || "",
+      website: r.website || "",
+      status: "ready",
+    }))
+  );
 
   // Step 3: Senders & Speed
   const [accounts, setAccounts] = useState<EmailAccountItem[]>([]);
-  const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
+  const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>(
+    initialDraftCampaign?.senderAccountIds || []
+  );
   const [loadingAccounts, setLoadingAccounts] = useState(true);
 
   interface AccountAllocState {
@@ -204,28 +279,41 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
     maxWaitMinutes: number;
   }
   const [accountAllocations, setAccountAllocations] = useState<Record<string, AccountAllocState>>({});
-  const [presetMode, setPresetMode] = useState<"safe" | "balanced" | "aggressive" | "custom">("balanced");
+  const [presetMode, setPresetMode] = useState<"safe" | "balanced" | "aggressive" | "custom">(
+    initialDraftCampaign?.presetMode || "balanced"
+  );
 
   // Step 4: Email Content
   const [subjectTemplate, setSubjectTemplate] = useState(
-    "Quick question regarding {{company_name|your business}}"
+    initialDraftCampaign?.subjectTemplate || "Quick question regarding {{company_name|your business}}"
   );
   const [bodyTemplate, setBodyTemplate] = useState(
-    "Hi {{first_name|there}},\n\nI was looking at {{website|your company}} and wanted to reach out.\n\nWe help businesses like {{company_name|yours}} streamline customer acquisition and automation.\n\nDo you have 5 minutes for a quick chat this week?\n\nBest regards,\nAlex"
+    initialDraftCampaign?.bodyTemplate ||
+      "Hi {{first_name|there}},\n\nI was looking at {{website|your company}} and wanted to reach out.\n\nWe help businesses like {{company_name|yours}} streamline customer acquisition and automation.\n\nDo you have 5 minutes for a quick chat this week?\n\nBest regards,\nAlex"
   );
   const [aiGoal, setAiGoal] = useState(
-    "Offer local SEO & AI appointment automation to increase high-ticket leads"
+    initialDraftCampaign?.aiConfig?.goalOrOffer ||
+      "Offer local SEO & AI appointment automation to increase high-ticket leads"
   );
-  const [aiTone, setAiTone] = useState("Friendly, low-pressure, direct");
-  const [aiModel, setAiModel] = useState("gpt-4o-mini");
-  const [isFollowupOpen, setIsFollowupOpen] = useState(false);
-  const [followupSteps, setFollowupSteps] = useState<FollowupStepData[]>([]);
+  const [aiTone, setAiTone] = useState(
+    initialDraftCampaign?.aiConfig?.tone || "Friendly, low-pressure, direct"
+  );
+  const [aiModel, setAiModel] = useState(
+    initialDraftCampaign?.aiConfig?.textModel || "gpt-4o-mini"
+  );
+  const [isFollowupOpen, setIsFollowupOpen] = useState(
+    Boolean(initialDraftCampaign?.steps && initialDraftCampaign.steps.length > 0)
+  );
+  const [followupSteps, setFollowupSteps] = useState<FollowupStepData[]>(
+    initialDraftCampaign?.steps || []
+  );
   const [previewsApproved, setPreviewsApproved] = useState(false);
   const [aiPreviews, setAiPreviews] = useState<GeneratedPreview[]>([]);
   const [spinSeed, setSpinSeed] = useState(0);
-  const [enableAbTest, setEnableAbTest] = useState(false);
-  const [variantBSubject, setVariantBSubject] = useState("");
-  const [variantBBody, setVariantBBody] = useState("");
+  const initialVariantB = initialDraftCampaign?.variants?.find((v) => v.label === "B");
+  const [enableAbTest, setEnableAbTest] = useState(Boolean(initialVariantB));
+  const [variantBSubject, setVariantBSubject] = useState(initialVariantB?.subject_template || "");
+  const [variantBBody, setVariantBBody] = useState(initialVariantB?.body_template || "");
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
   const [availableTemplates, setAvailableTemplates] = useState<any[]>([]);
   const [loadingTemplatesList, setLoadingTemplatesList] = useState(false);
@@ -253,8 +341,9 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
   const [legalModalChecked, setLegalModalChecked] = useState(false);
   const [legalSubmitting, setLegalSubmitting] = useState(false);
 
-  // 1. Restore draft on initial mount
+  // 1. Restore draft on initial mount (only when not editing a server draft campaign)
   useEffect(() => {
+    if (draftCampaignId) return;
     try {
       const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
       if (raw) {
@@ -385,8 +474,9 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
     }
   };
 
-  // 2. Auto-save draft on state change
+  // 2. Auto-save draft on state change (only for new unsaved wizard state)
   useEffect(() => {
+    if (draftCampaignId) return;
     try {
       const draftData = {
         campaignName,
@@ -1022,11 +1112,16 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
         })),
       };
 
-      const res = await fetch("/api/v1/outreach/campaigns", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
+      const res = await fetch(
+        draftCampaignId
+          ? `/api/v1/outreach/campaigns/${encodeURIComponent(draftCampaignId)}`
+          : "/api/v1/outreach/campaigns",
+        {
+          method: draftCampaignId ? "PATCH" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }
+      );
 
       const data = await res.json();
       if (!res.ok) {
@@ -1066,7 +1161,9 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
       {/* Top Header & Draft Notice */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-fg">New Outreach Campaign</h1>
+          <h1 className="text-2xl font-bold text-fg">
+            {draftCampaignId ? "Edit Draft Campaign" : "New Outreach Campaign"}
+          </h1>
           <p className="text-xs text-muted mt-0.5">
             5 simple steps to safely launch multi-inbox cold email campaigns.
           </p>
@@ -1153,6 +1250,43 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
           })}
         </div>
       </div>
+
+      {!duplicateNoticeDismissed &&
+        (excludedLeadsCount > 0 || excludedMailboxesCount > 0) && (
+          <div
+            role="status"
+            className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-900 dark:text-amber-200 text-xs flex items-start justify-between gap-3"
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle size={15} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <div className="space-y-0.5">
+                <div className="font-semibold">Draft created with exclusions</div>
+                <p className="text-[11px] leading-relaxed">
+                  {excludedLeadsCount > 0 && (
+                    <span>
+                      Excluded <strong>{excludedLeadsCount}</strong> suppressed, unsubscribed, or
+                      hard-bounced recipient{excludedLeadsCount === 1 ? "" : "s"}.{" "}
+                    </span>
+                  )}
+                  {excludedMailboxesCount > 0 && (
+                    <span>
+                      Excluded <strong>{excludedMailboxesCount}</strong> deleted or disconnected
+                      mailbox{excludedMailboxesCount === 1 ? "" : "es"}
+                      {excludedMailboxNames ? ` (${excludedMailboxNames})` : ""}.
+                    </span>
+                  )}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDuplicateNoticeDismissed(true)}
+              className="font-bold hover:opacity-75 cursor-pointer"
+            >
+              ×
+            </button>
+          </div>
+        )}
 
       {errorMsg && (
         <div className="p-3.5 rounded-xl bg-danger/10 border border-danger/30 text-danger text-xs flex items-center gap-2">
@@ -1586,6 +1720,9 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
             {recipientSource === "leads" && (
               <LeadSearchPicker
                 initialSearchId={initialSearchId}
+                skipInitialAutoLoad={Boolean(
+                  initialDraftCampaign && initialDraftCampaign.recipients.length > 0
+                )}
                 onValidated={handleLeadsValidated}
               />
             )}

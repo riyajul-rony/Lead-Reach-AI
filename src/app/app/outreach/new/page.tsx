@@ -1,9 +1,11 @@
 import { Suspense } from "react";
 import Link from "next/link";
-import { ArrowLeft } from "lucide-react";
+import { notFound } from "next/navigation";
+import { ArrowLeft, AlertTriangle } from "lucide-react";
 import { requireUser } from "@/server/auth/guards";
 import { getTrialStatus } from "@/server/billing/trial";
-import { OutreachWizard } from "./outreach-wizard";
+import { getDraftCampaignForWizard } from "@/server/email/campaign-service";
+import { OutreachWizard, type DraftCampaignWizardData } from "./outreach-wizard";
 import { OutreachTabs } from "@/components/outreach/outreach-tabs";
 
 export const metadata = {
@@ -25,8 +27,30 @@ function WizardSkeleton() {
   );
 }
 
-export default async function NewOutreachCampaignPage() {
+export default async function NewOutreachCampaignPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ campaign_id?: string }>;
+}) {
   const user = await requireUser();
+  const sp = searchParams ? await searchParams : {};
+  const draftId = typeof sp?.campaign_id === "string" ? sp.campaign_id.trim() : "";
+
+  let initialDraftCampaign: DraftCampaignWizardData | null = null;
+  let nonDraftError: { status: string; id: string } | null = null;
+
+  if (draftId) {
+    const draftRes = await getDraftCampaignForWizard(user.id, draftId);
+    if (!draftRes) {
+      notFound();
+    }
+    if ("nonDraftStatus" in draftRes) {
+      nonDraftError = { status: draftRes.nonDraftStatus, id: draftRes.campaignId };
+    } else {
+      initialDraftCampaign = draftRes.campaign as DraftCampaignWizardData;
+    }
+  }
+
   const trialStatus = await getTrialStatus(user.id).catch(() => null);
   const trialExpired = trialStatus?.status === "expired";
 
@@ -46,9 +70,26 @@ export default async function NewOutreachCampaignPage() {
         </Link>
       </div>
 
-      <Suspense fallback={<WizardSkeleton />}>
-        <OutreachWizard trialExpired={trialExpired} />
-      </Suspense>
+      {nonDraftError ? (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-5 text-xs space-y-2 text-amber-900 dark:text-amber-200">
+          <div className="font-semibold flex items-center gap-2 text-sm">
+            <AlertTriangle size={16} /> Only draft campaigns can be edited in the wizard
+          </div>
+          <p>
+            This campaign currently has status <strong>{nonDraftError.status}</strong>.{" "}
+            <Link href={`/app/outreach/${nonDraftError.id}`} className="underline font-semibold">
+              View campaign details →
+            </Link>
+          </p>
+        </div>
+      ) : (
+        <Suspense fallback={<WizardSkeleton />}>
+          <OutreachWizard
+            trialExpired={trialExpired}
+            initialDraftCampaign={initialDraftCampaign}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

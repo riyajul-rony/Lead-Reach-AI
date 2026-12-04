@@ -879,10 +879,34 @@ class LocalDevMockDb {
   };
 
   outreach_campaign_accounts = {
-    create: async ({ data }: any) => data,
-    createMany: async ({ data }: any) => ({ count: Array.isArray(data) ? data.length : 1 }),
-    findMany: async ({ where }: any = {}) => [],
-    deleteMany: async () => ({ count: 1 }),
+    create: async ({ data }: any) => localDevStore.saveOutreachCampaignAccount(data),
+    createMany: async ({ data }: any) => {
+      const list = Array.isArray(data) ? data : [data];
+      for (const item of list) {
+        localDevStore.saveOutreachCampaignAccount(item);
+      }
+      return { count: list.length };
+    },
+    findMany: async ({ where }: any = {}) => {
+      return localDevStore.getOutreachCampaignAccounts((a) => {
+        if (where?.campaign_id) {
+          if (where.campaign_id?.in && Array.isArray(where.campaign_id.in)) {
+            if (!where.campaign_id.in.includes(a.campaign_id)) return false;
+          } else if (a.campaign_id !== where.campaign_id) {
+            return false;
+          }
+        }
+        if (where?.email_account_id && a.email_account_id !== where.email_account_id) return false;
+        return true;
+      });
+    },
+    deleteMany: async ({ where }: any = {}) => {
+      return localDevStore.deleteWhere("outreach_campaign_accounts", (a) => {
+        if (where?.campaign_id && a.campaign_id !== where.campaign_id) return false;
+        if (where?.email_account_id && a.email_account_id !== where.email_account_id) return false;
+        return true;
+      });
+    },
   };
 
   suppressions = {

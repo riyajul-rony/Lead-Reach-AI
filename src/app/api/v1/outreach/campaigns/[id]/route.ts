@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/server/auth/session";
 import {
+  CampaignConflictError,
   CampaignNotFoundError,
   getCampaignDetails,
   updateCampaignStatus,
+  updateDraftCampaign,
   deleteCampaign,
 } from "@/server/email/campaign-service";
 import { LegalAcknowledgementRequiredError } from "@/server/legal/acknowledgement";
@@ -42,20 +44,44 @@ export async function PATCH(
   const { id } = await params;
   try {
     const body = await req.json();
-    if (body?.status === "running" && !session.user.email_verified_at) {
+    const isStatusOnlyUpdate =
+      body &&
+      typeof body === "object" &&
+      typeof body.status === "string" &&
+      Object.keys(body).length === 1;
+
+    if (isStatusOnlyUpdate) {
+      if (body.status === "running" && !session.user.email_verified_at) {
+        return NextResponse.json(
+          {
+            error: "Please verify your email address before launching outreach campaigns.",
+            code: "EMAIL_NOT_VERIFIED",
+          },
+          { status: 403 }
+        );
+      }
+      const updated = await updateCampaignStatus(session.user.id, id, body.status);
+      return NextResponse.json({ data: updated });
+    }
+
+    if (body?.launchNow && !session.user.email_verified_at) {
       return NextResponse.json(
         {
-          error: "Please verify your email address before launching outreach campaigns.",
+          error: "Please verify your email address before creating or launching outreach campaigns.",
           code: "EMAIL_NOT_VERIFIED",
         },
         { status: 403 }
       );
     }
-    const updated = await updateCampaignStatus(session.user.id, id, body.status);
-    return NextResponse.json({ data: updated });
+
+    const updatedDraft = await updateDraftCampaign(session.user.id, id, body);
+    return NextResponse.json({ data: updatedDraft });
   } catch (err: unknown) {
     if (err instanceof CampaignNotFoundError) {
       return NextResponse.json({ error: err.message }, { status: 404 });
+    }
+    if (err instanceof CampaignConflictError) {
+      return NextResponse.json({ error: err.message }, { status: 409 });
     }
     if (isTrialExpiredError(err)) {
       return trialExpiredJsonResponse(err);

@@ -23,11 +23,13 @@ import {
   Loader2,
   MoreVertical,
   Trash2,
+  Copy,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Dropdown } from "@/components/ui/dropdown";
+import { DuplicateCampaignDialog } from "@/components/outreach/duplicate-campaign-dialog";
 import { InfoTooltip } from "@/components/outreach/info-tooltip";
 import { OutreachTabs } from "@/components/outreach/outreach-tabs";
 
@@ -104,6 +106,7 @@ export function OutreachDashboard({
   const [searchQuery, setSearchQuery] = useState("");
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
   const [campaignToDelete, setCampaignToDelete] = useState<CampaignSummary | null>(null);
+  const [campaignToDuplicate, setCampaignToDuplicate] = useState<{ id: string; name: string } | null>(null);
   const [deletingCampaign, setDeletingCampaign] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -662,6 +665,15 @@ export function OutreachDashboard({
                           }
                           items={[
                             {
+                              id: "duplicate",
+                              label: "Duplicate",
+                              icon: <Copy size={13} />,
+                              onClick: () => {
+                                setActionError(null);
+                                setCampaignToDuplicate({ id: c.id, name: c.name });
+                              },
+                            },
+                            {
                               id: "delete",
                               label: isRunning ? "Delete (Pause first)" : "Delete Campaign",
                               icon: <Trash2 size={13} />,
@@ -817,6 +829,14 @@ export function OutreachDashboard({
           </div>
         </div>
       )}
+      {/* Duplicate Campaign Dialog */}
+      {campaignToDuplicate && (
+        <DuplicateCampaignDialog
+          campaign={campaignToDuplicate}
+          onClose={() => setCampaignToDuplicate(null)}
+        />
+      )}
+
       {/* Delete Campaign Confirmation Dialog */}
       <Dialog
         open={Boolean(campaignToDelete)}
