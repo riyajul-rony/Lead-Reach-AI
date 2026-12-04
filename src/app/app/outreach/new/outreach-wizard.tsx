@@ -40,6 +40,8 @@ import {
   PreviewItemData,
 } from "@/components/outreach/validation-summary-card";
 import { FollowupStepBuilder, FollowupStepData } from "@/components/outreach/followup-step-builder";
+import { FollowupReplyWarning } from "@/components/outreach/followup-reply-warning";
+import { getCampaignFollowUpBlockStatus } from "@/lib/followup-guard";
 import { AiPreviewApprover, GeneratedPreview } from "@/components/outreach/ai-preview-approver";
 import { SpamCheckResult } from "@/server/email/spam-checker";
 import { analyzeDeliverability } from "@/server/email/deliverability-checker";
@@ -106,7 +108,16 @@ interface EmailAccountItem {
   imap_check_status?: string | null;
   imap_check_error?: string | null;
   reply_inbox_account_id?: string | null;
-  reply_inbox?: { id: string; label: string; from_email: string } | null;
+  reply_inbox?: {
+    id: string;
+    label: string;
+    from_email: string;
+    provider?: string | null;
+    status?: string | null;
+    last_error?: string | null;
+    imap_check_status?: string | null;
+    imap_check_error?: string | null;
+  } | null;
   has_oauth_token?: boolean;
   min_gap_seconds?: number;
   max_gap_seconds?: number;
@@ -132,23 +143,6 @@ const STEP_LABELS = [
 ];
 
 const DRAFT_STORAGE_KEY = "leadreach_outreach_wizard_draft_v2";
-
-function isAccountMissingReplyDetection(a: EmailAccountItem): boolean {
-  if (typeof a.has_reply_detection === "boolean") {
-    return !a.has_reply_detection;
-  }
-  return a.imap_check_status !== "ok";
-}
-
-function formatWizardReplyBlockedMessage(accountsList: EmailAccountItem[]): string {
-  const first = accountsList[0];
-  if (first?.followup_blocked_error) {
-    return first.followup_blocked_error;
-  }
-  const emails = accountsList.map((a) => a.from_email).join(", ");
-  const reason = first?.reply_detection_reason || first?.imap_check_error || "IMAP reply-detection check has not succeeded yet.";
-  return `Cannot use follow-up steps: sender account (${emails}) does not support reply detection (${reason}). Fix the IMAP connection in Email Accounts and run Test to enable follow-ups and stop-on-reply.`;
-}
 
 export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolean } = {}) {
   const router = useRouter();
@@ -639,6 +633,24 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
   const primaryPreviewAccount = useMemo(() => {
     return accounts.find((a) => selectedAccountIds.includes(a.id)) || accounts[0] || null;
   }, [accounts, selectedAccountIds]);
+
+  const selectedAccountsList = useMemo(
+    () => accounts.filter((a) => selectedAccountIds.includes(a.id)),
+    [accounts, selectedAccountIds]
+  );
+
+  // Shared Prompt 02 reply-detection guard for follow-up steps
+  const followUpGuard = useMemo(
+    () => getCampaignFollowUpBlockStatus(selectedAccountsList, followupSteps.length),
+    [selectedAccountsList, followupSteps.length]
+  );
+
+  const reconnectHref = useMemo(() => {
+    const blockedId = followUpGuard.blockedAccounts[0]?.id;
+    return blockedId
+      ? `/app/email-accounts?reconnect=${encodeURIComponent(blockedId)}`
+      : "/app/email-accounts";
+  }, [followUpGuard]);
 
   const previewVars = useMemo(
     () => ({
@@ -2311,6 +2323,21 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                 </div>
               )}
 
+              {/* Step 4 inline follow-up / reply-detection warning */}
+              {followupSteps.length > 0 && followUpGuard.blocked && (
+                <FollowupReplyWarning
+                  blockStatus={followUpGuard}
+                  onChooseAnotherMailbox={() => setCurrentStep(3)}
+                  reconnectHref={reconnectHref}
+                  onTurnOffFollowups={() => {
+                    setFollowupSteps([]);
+                    setIsFollowupOpen(false);
+                  }}
+                  variant="warning"
+                  testId="wizard-step4-followup-warning"
+                />
+              )}
+
               {/* Collapsible Follow-up Sequences Accordion */}
               <div className="pt-2">
                 <button
@@ -2327,6 +2354,10 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                     <FollowupStepBuilder
                       steps={followupSteps}
                       onChange={setFollowupSteps}
+                      originalSubject={subjectTemplate}
+                      replyDetectionWarning={followUpGuard}
+                      onChooseAnotherMailbox={() => setCurrentStep(3)}
+                      reconnectHref={reconnectHref}
                     />
                   </div>
                 )}
@@ -2711,61 +2742,19 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
               })()}
 
               {/* Reply Detection & Follow-up Warnings */}
-              {(() => {
-                const selectedAccountsList = accounts.filter((a) => selectedAccountIds.includes(a.id));
-                const accountsWithoutReplyDetection = selectedAccountsList.filter(
-                  isAccountMissingReplyDetection
-                );
-                const hasNoReplyDetection = accountsWithoutReplyDetection.length > 0;
-                const hasFollowups = followupSteps.length > 0;
-
-                return (
-                  <>
-                    {hasNoReplyDetection && hasFollowups && (
-                      <div className="p-4 rounded-xl border border-rose-500/40 bg-rose-500/10 text-xs space-y-3 text-rose-900 dark:text-rose-200">
-                        <div className="flex items-start gap-2.5">
-                          <AlertTriangle size={18} className="text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-                          <div className="space-y-1">
-                            <div className="font-bold text-sm text-rose-800 dark:text-rose-300">
-                              Follow-ups blocked: fix the IMAP connection in Email Accounts
-                            </div>
-                            <p className="text-[11px] text-muted leading-relaxed">
-                              {formatWizardReplyBlockedMessage(accountsWithoutReplyDetection)}{" "}
-                              <Link href="/app/email-accounts" className="underline font-semibold text-fg">
-                                Open Email Accounts
-                              </Link>
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="pt-2 border-t border-rose-500/20 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            size="sm"
-                            onClick={() => {
-                              setFollowupSteps([]);
-                              setIsFollowupOpen(false);
-                            }}
-                            className="text-xs shrink-0"
-                          >
-                            Turn off follow-ups for this campaign
-                          </Button>
-                        </div>
-                      </div>
-                    )}
-
-                    {hasNoReplyDetection && (
-                      <div className="p-2.5 rounded-lg border border-amber-500/30 bg-amber-500/5 text-xs flex items-center gap-2 text-amber-800 dark:text-amber-300">
-                        <AlertCircle size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
-                        <span>
-                          ⚠ {formatWizardReplyBlockedMessage(accountsWithoutReplyDetection)}
-                        </span>
-                      </div>
-                    )}
-                  </>
-                );
-              })()}
+              {followUpGuard.blocked && (
+                <FollowupReplyWarning
+                  blockStatus={followUpGuard}
+                  onChooseAnotherMailbox={() => setCurrentStep(3)}
+                  reconnectHref={reconnectHref}
+                  onTurnOffFollowups={() => {
+                    setFollowupSteps([]);
+                    setIsFollowupOpen(false);
+                  }}
+                  variant="blocking"
+                  testId="wizard-step5-followup-warning"
+                />
+              )}
             </div>
 
             {/* Right Column: Send Test & Launch Box */}
@@ -2816,12 +2805,6 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
 
               {/* Big Launch Buttons */}
               {(() => {
-                const selectedAccountsList = accounts.filter((a) => selectedAccountIds.includes(a.id));
-                const accountsWithoutReplyDetection = selectedAccountsList.filter(
-                  isAccountMissingReplyDetection
-                );
-                const hasNoReplyDetection = accountsWithoutReplyDetection.length > 0;
-                const hasFollowups = followupSteps.length > 0;
                 const deliverabilityCheck = analyzeDeliverability({
                   subject: previewSubject,
                   body: previewBody,
@@ -2843,7 +2826,7 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                   })),
                 });
                 const isLaunchBlocked =
-                  trialExpired || (hasNoReplyDetection && hasFollowups) || !deliverabilityCheck.canLaunch;
+                  trialExpired || followUpGuard.blocked || !deliverabilityCheck.canLaunch;
 
                 return (
                   <div className="rounded-xl border border-border bg-surface p-4 space-y-3">
@@ -2857,7 +2840,9 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                       title={
                         trialExpired
                           ? "Your free trial has ended. Upgrade to a paid plan to launch campaigns."
-                          : undefined
+                          : followUpGuard.blocked
+                            ? followUpGuard.errorMessage || "Fix IMAP reply detection or switch mailbox before launching with follow-ups."
+                            : undefined
                       }
                       icon={submitting ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
                       className="w-full justify-center"
@@ -2866,6 +2851,8 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                         ? "Launching..."
                         : trialExpired
                         ? "Trial Ended — Upgrade to Launch"
+                        : followUpGuard.blocked
+                        ? "Fix Reply Detection to Launch"
                         : "Launch Campaign Now"}
                     </Button>
 
@@ -2887,9 +2874,9 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                       </p>
                     )}
 
-                    {hasNoReplyDetection && hasFollowups && (
+                    {followUpGuard.blocked && (
                       <p className="text-[11px] text-rose-600 dark:text-rose-400 text-center font-medium leading-relaxed">
-                        {formatWizardReplyBlockedMessage(accountsWithoutReplyDetection)}
+                        {followUpGuard.errorMessage}
                       </p>
                     )}
 

@@ -2,6 +2,8 @@
 
 import React, { useRef } from "react";
 import { Plus, Trash2, Clock, CornerDownRight } from "lucide-react";
+import type { CampaignFollowUpBlockStatus } from "@/lib/followup-guard";
+import { FollowupReplyWarning } from "@/components/outreach/followup-reply-warning";
 
 export interface FollowupStepData {
   step_no: number;
@@ -17,6 +19,9 @@ interface FollowupStepBuilderProps {
   steps: FollowupStepData[];
   onChange: (steps: FollowupStepData[]) => void;
   originalSubject?: string;
+  replyDetectionWarning?: CampaignFollowUpBlockStatus | null;
+  onChooseAnotherMailbox?: () => void;
+  reconnectHref?: string;
 }
 
 const PRESET_TEMPLATES = [
@@ -40,7 +45,14 @@ const PRESET_TEMPLATES = [
   },
 ];
 
-export function FollowupStepBuilder({ steps, onChange, originalSubject = "" }: FollowupStepBuilderProps) {
+export function FollowupStepBuilder({
+  steps,
+  onChange,
+  originalSubject = "",
+  replyDetectionWarning = null,
+  onChooseAnotherMailbox,
+  reconnectHref = "/app/email-accounts",
+}: FollowupStepBuilderProps) {
   const stepTextareaRefs = useRef<Record<number, HTMLTextAreaElement | null>>({});
 
   const insertSnippetAtStepCursor = (index: number, snippet: string) => {
@@ -122,6 +134,15 @@ export function FollowupStepBuilder({ steps, onChange, originalSubject = "" }: F
           </button>
         </div>
       </div>
+
+      {steps.length > 0 && replyDetectionWarning?.blocked && (
+        <FollowupReplyWarning
+          blockStatus={replyDetectionWarning}
+          onChooseAnotherMailbox={onChooseAnotherMailbox}
+          reconnectHref={reconnectHref}
+          testId="followup-step-reply-warning"
+        />
+      )}
 
       {steps.length === 0 ? (
         <div className="p-6 rounded-2xl bg-surface/30 border border-border/60 text-center space-y-2">

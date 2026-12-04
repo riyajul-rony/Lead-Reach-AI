@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
@@ -205,6 +205,15 @@ function formatFriendlyError(rawError?: string, host: string = ""): string {
   return rawError;
 }
 
+export function findOwnedReconnectAccount<T extends { id: string }>(
+  accounts: T[],
+  reconnectId: string | null | undefined
+): T | null {
+  const id = (reconnectId || "").trim();
+  if (!id) return null;
+  return accounts.find((a) => a.id === id) || null;
+}
+
 export function EmailAccountsManager({
   initialAccounts,
   trialExpired = false,
@@ -299,6 +308,8 @@ export function EmailAccountsManager({
     text: string;
   } | null>(initialError ? { type: "error", text: initialError } : null);
 
+  const handledReconnectParamRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (searchParams.get("error")) {
       setBannerNotice({
@@ -307,6 +318,20 @@ export function EmailAccountsManager({
       });
     }
   }, [searchParams]);
+
+  // Safely open App Password reconnect modal when ?reconnect=<id> matches one of the current user's mailboxes.
+  // Never opens or reveals anything if the id does not belong to the signed-in user.
+  useEffect(() => {
+    const targetId = searchParams.get("reconnect")?.trim() || "";
+    if (!targetId || handledReconnectParamRef.current === targetId) return;
+    const ownedAccount = findOwnedReconnectAccount(accounts, targetId);
+    if (!ownedAccount) {
+      return;
+    }
+    handledReconnectParamRef.current = targetId;
+    openReconnectModal(ownedAccount);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, accounts]);
 
   /* ──── Provider preset apply ──── */
   const handleApplyPreset = (presetId: string) => {
