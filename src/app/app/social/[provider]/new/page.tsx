@@ -1,27 +1,36 @@
+import { Suspense } from "react";
 import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
-import { CampaignSetupForm } from "@/components/social/campaign-setup-form";
+import { CampaignSetupFormLoader } from "@/components/social/campaign-setup-form-loader";
+import { CampaignSetupSkeleton } from "@/components/social/campaign-setup-skeleton";
 import { requireUser } from "@/server/auth/guards";
 import { getTrialStatus } from "@/server/billing/trial";
 import { PageHeader } from "@/components/ui/page-header";
 
 export const metadata = {
   title: "New Campaign — Lead Reach AI Social",
-  description: "Configure new AI automated posting campaign.",
+  description: "Configure new automated social posting campaign.",
 };
+
+async function TrialGatedCampaignForm({
+  provider,
+  userId,
+}: {
+  provider: string;
+  userId: string;
+}) {
+  const trialStatus = await getTrialStatus(userId).catch(() => null);
+  const trialExpired = trialStatus?.status === "expired";
+  return <CampaignSetupFormLoader provider={provider} trialExpired={trialExpired} />;
+}
 
 export default async function NewCampaignPage({
   params,
 }: {
   params: Promise<{ provider: string }>;
 }) {
-  const user = await requireUser();
-  const [{ provider }, trialStatus] = await Promise.all([
-    params,
-    getTrialStatus(user.id).catch(() => null),
-  ]);
+  const [user, { provider }] = await Promise.all([requireUser(), params]);
   const platformName = provider.charAt(0).toUpperCase() + provider.slice(1);
-  const trialExpired = trialStatus?.status === "expired";
 
   return (
     <div className="space-y-6">
@@ -36,10 +45,12 @@ export default async function NewCampaignPage({
 
       <PageHeader
         title={`Create ${platformName} Campaign`}
-        description="Configure prompt direction, image style, daily schedule, and preview AI output."
+        description="Configure content directives, visual style, daily schedule, and post preview."
       />
 
-      <CampaignSetupForm provider={provider} trialExpired={trialExpired} />
+      <Suspense fallback={<CampaignSetupSkeleton />}>
+        <TrialGatedCampaignForm provider={provider} userId={user.id} />
+      </Suspense>
     </div>
   );
 }

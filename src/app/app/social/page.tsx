@@ -1,6 +1,8 @@
+import { Suspense } from "react";
 import Link from "next/link";
 import { Plus, Clock } from "lucide-react";
 import { SocialHubManager } from "@/components/social/social-hub-manager";
+import { NewSocialCampaignButton } from "@/components/social/new-social-campaign-button";
 import { requireUser } from "@/server/auth/guards";
 import { getTrialStatus } from "@/server/billing/trial";
 import { PageHeader } from "@/components/ui/page-header";
@@ -11,10 +13,25 @@ export const metadata = {
   description: "Schedule AI-driven posts across Facebook, Instagram, and LinkedIn.",
 };
 
+async function TrialAwareNewCampaignButton({ userId }: { userId: string }) {
+  const trialStatus = await getTrialStatus(userId).catch(() => null);
+  const trialExpired = trialStatus?.status === "expired";
+
+  if (trialExpired) {
+    return (
+      <span title="Your free trial has ended. Upgrade to a paid plan to create new social campaigns.">
+        <Button variant="primary" size="sm" icon={<Plus size={14} />} disabled>
+          New Campaign
+        </Button>
+      </span>
+    );
+  }
+
+  return <NewSocialCampaignButton href="/app/social/facebook/new" label="New Campaign" />;
+}
+
 export default async function SocialOverviewPage() {
   const user = await requireUser();
-  const trialStatus = await getTrialStatus(user.id).catch(() => null);
-  const trialExpired = trialStatus?.status === "expired";
 
   return (
     <div className="space-y-6">
@@ -22,19 +39,13 @@ export default async function SocialOverviewPage() {
         title="Social Media Auto Post"
         description="Configure AI post schedules, connect your social profiles, and review approval queues."
         actions={
-          trialExpired ? (
-            <span title="Your free trial has ended. Upgrade to a paid plan to create new social campaigns.">
-              <Button variant="primary" size="sm" icon={<Plus size={14} />} disabled>
-                New Campaign
-              </Button>
-            </span>
-          ) : (
-            <Link href="/app/social/facebook/new">
-              <Button variant="primary" size="sm" icon={<Plus size={14} />}>
-                New Campaign
-              </Button>
-            </Link>
-          )
+          <Suspense
+            fallback={
+              <NewSocialCampaignButton href="/app/social/facebook/new" label="New Campaign" />
+            }
+          >
+            <TrialAwareNewCampaignButton userId={user.id} />
+          </Suspense>
         }
       />
 
