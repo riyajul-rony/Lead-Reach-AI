@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/server/auth/session";
 import { db } from "@/server/db";
+import { activeCampaignWhere } from "@/server/email/campaign-filters";
 import { getCampaignSequence, saveCampaignSequence } from "@/server/email/sequence-service";
 import { isPrismaInvalidUuidError, shouldRejectInvalidUuid } from "@/lib/route-id";
 
@@ -8,7 +9,7 @@ async function findOwnedCampaign(id: string, userId: string) {
   if (shouldRejectInvalidUuid(id)) return null;
   try {
     return await db.outreach_campaigns.findFirst({
-      where: { id, user_id: userId },
+      where: activeCampaignWhere({ id, user_id: userId }),
     });
   } catch (err) {
     if (isPrismaInvalidUuidError(err)) return null;

@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import type { Prisma } from "@/generated/prisma/client";
 import { ShieldCheck } from "lucide-react";
 import { db } from "@/server/db";
+import { activeCampaignWhere } from "@/server/email/campaign-filters";
 import { requireUser } from "@/server/auth/guards";
 import { getCampaignFollowUpBlockStatus } from "@/server/email/account-service";
 import { loadExplicitCampaignSenderAccounts } from "@/server/email/dispatch-diagnostics";
@@ -29,7 +30,7 @@ export default async function FollowupSequenceBuilderPage({
   let campaign: any = null;
   try {
     campaign = await db.outreach_campaigns.findFirst({
-      where: { id: campaignId, user_id: user.id },
+      where: activeCampaignWhere({ id: campaignId, user_id: user.id }),
       select: {
         id: true,
         name: true,

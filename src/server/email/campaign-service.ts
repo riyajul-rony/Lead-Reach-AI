@@ -3,7 +3,8 @@ import { db } from "@/server/db";
 import { logger } from "@/server/logger";
 import { assertLimit } from "@/server/billing/limits";
 import { saveCampaignSequence } from "@/server/email/sequence-service";
-import { queueEmailDispatch } from "@/server/queues";
+import { queueEmailDispatch, removeQueuedEmailSendJobs } from "@/server/queues";
+import { activeCampaignWhere } from "@/server/email/campaign-filters";
 import {
   canUseFollowUps,
   getCampaignFollowUpBlockStatus,
@@ -451,7 +452,7 @@ export async function getCampaignDetails(userId: string, campaignId: string) {
   let campaign: any = null;
   try {
     campaign = await db.outreach_campaigns.findFirst({
-      where: { id: campaignId, user_id: userId },
+      where: activeCampaignWhere({ id: campaignId, user_id: userId }),
     });
   } catch (err) {
     if (isPrismaInvalidUuidError(err)) return null;
@@ -585,7 +586,7 @@ export async function getCampaignDetails(userId: string, campaignId: string) {
 
 export async function listCampaigns(userId: string) {
   const campaigns = await db.outreach_campaigns.findMany({
-    where: { user_id: userId },
+    where: activeCampaignWhere({ user_id: userId }),
     orderBy: { created_at: "desc" },
   });
 
@@ -711,7 +712,7 @@ export async function updateCampaignStatus(
   let campaign: any = null;
   try {
     campaign = await db.outreach_campaigns.findFirst({
-      where: { id: campaignId, user_id: userId },
+      where: activeCampaignWhere({ id: campaignId, user_id: userId }),
     });
   } catch (err) {
     if (isPrismaInvalidUuidError(err)) throw new CampaignNotFoundError();
@@ -768,7 +769,7 @@ export async function deleteCampaign(userId: string, campaignId: string) {
   let campaign: any = null;
   try {
     campaign = await db.outreach_campaigns.findFirst({
-      where: { id: campaignId, user_id: userId },
+      where: activeCampaignWhere({ id: campaignId, user_id: userId }),
     });
   } catch (err) {
     if (isPrismaInvalidUuidError(err)) throw new CampaignNotFoundError();
@@ -779,9 +780,87 @@ export async function deleteCampaign(userId: string, campaignId: string) {
     throw new CampaignNotFoundError();
   }
 
-  await db.outreach_campaigns.delete({
-    where: { id: campaignId },
+  // Enforce rule: a running campaign must be paused first before it can be deleted.
+  if (campaign.status === "running" || campaign.status === "scheduled") {
+    throw new Error("Pause this campaign before deleting it.");
+  }
+
+  // Best-effort cancellation of any pending BullMQ send / follow-up jobs
+  try {
+    const [pendingRecipients, steps] = await Promise.all([
+      db.campaign_recipients.findMany({
+        where: { campaign_id: campaignId, user_id: userId },
+        select: { id: true, status: true, current_step: true, next_followup_at: true },
+      }),
+      db.campaign_steps?.findMany
+        ? db.campaign_steps.findMany({
+            where: { campaign_id: campaignId },
+            select: { step_no: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const stepNos = (steps || []).map((s: any) => Number(s.step_no)).filter((n: number) => n > 0);
+    const jobIds: string[] = [];
+    for (const r of pendingRecipients || []) {
+      if (r.status === "queued" || r.status === "sending") {
+        jobIds.push(`send_${r.id}_step_${Number(r.current_step || 0)}`);
+      }
+      if (r.next_followup_at) {
+        for (const sNo of stepNos) {
+          jobIds.push(`followup_${r.id}_step_${sNo}`);
+        }
+      }
+    }
+    if (jobIds.length > 0) {
+      await removeQueuedEmailSendJobs(jobIds);
+    }
+  } catch {
+    // Non-fatal queue cleanup
+  }
+
+  // Cancel all scheduled initial sends and follow-ups while keeping send logs & suppressions intact
+  const cancelledInitial = await db.campaign_recipients.updateMany({
+    where: {
+      campaign_id: campaignId,
+      user_id: userId,
+      status: { in: ["queued", "sending"] },
+    },
+    data: {
+      status: "skipped",
+      next_followup_at: null,
+      scheduled_at: null,
+    },
   });
 
-  return { id: campaignId };
+  await db.campaign_recipients.updateMany({
+    where: {
+      campaign_id: campaignId,
+      user_id: userId,
+      next_followup_at: { not: null },
+    },
+    data: {
+      next_followup_at: null,
+    },
+  });
+
+  const deletedAt = new Date();
+  await db.outreach_campaigns.update({
+    where: { id: campaignId },
+    data: {
+      deleted_at: deletedAt,
+      status: "cancelled",
+    },
+  });
+
+  logger.info(
+    { campaignId, userId, cancelledQueued: cancelledInitial?.count ?? 0 },
+    "Soft-deleted outreach campaign and cancelled scheduled sends/follow-ups"
+  );
+
+  return {
+    id: campaignId,
+    deletedAt: deletedAt.toISOString(),
+    cancelledQueuedCount: cancelledInitial?.count ?? 0,
+  };
 }

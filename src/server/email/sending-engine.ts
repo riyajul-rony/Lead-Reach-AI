@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import nodemailer from "nodemailer";
 import { db } from "@/server/db";
+import { activeCampaignWhere } from "@/server/email/campaign-filters";
 import { logger } from "@/server/logger";
 import { decrypt } from "@/server/crypto";
 import { getDecryptedAccountCredentials, getEffectiveAccountDailyLimit } from "@/server/email/account-service";
@@ -470,10 +471,10 @@ export async function sendSingleRecipientEmail(recipientId: string) {
   }
 
   const campaign = await db.outreach_campaigns.findFirst({
-    where: { id: recipient.campaign_id },
+    where: activeCampaignWhere({ id: recipient.campaign_id }),
   });
 
-  if (!campaign || campaign.status !== "running") {
+  if (!campaign || campaign.deleted_at || campaign.status !== "running") {
     return { skipped: true, reason: "Campaign is not running" };
   }
 
@@ -1085,7 +1086,7 @@ export async function dispatchRunningCampaigns(
   blockedCampaignIds: string[];
 }> {
   const runningCampaigns = await db.outreach_campaigns.findMany({
-    where: { status: "running" },
+    where: activeCampaignWhere({ status: "running" }),
   });
   const pausedUsers = await getPausedUserIdsSet();
   const trialExpiredUsers = await getTrialExpiredUserIdsSet(now);

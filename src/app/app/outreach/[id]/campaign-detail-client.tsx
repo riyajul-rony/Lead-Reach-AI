@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   Pause,
@@ -20,9 +21,11 @@ import {
   Send,
   Clock,
   ShieldCheck,
+  Trash2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
 import { formatSendingScheduleSummary } from "@/lib/sending-window";
 import { summarizeSendingInterval } from "@/lib/sending-interval";
 
@@ -71,10 +74,13 @@ export function CampaignDetailClient({
   campaignId: string;
   initialData: CampaignDetail;
 }) {
+  const router = useRouter();
   const [data, setData] = useState<CampaignDetail>(initialData);
   const [actionLoading, setActionLoading] = useState(false);
   const [retryLoading, setRetryLoading] = useState(false);
   const [retryNotice, setRetryNotice] = useState<string | null>(null);
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   // Recipient table filters
   const [recipientFilter, setRecipientFilter] = useState<string>("all");
@@ -140,6 +146,32 @@ export function CampaignDetailClient({
       setRetryNotice("Network error trying to re-queue leads.");
     } finally {
       setRetryLoading(false);
+    }
+  };
+
+  const handleDeleteCampaign = async () => {
+    if (data.campaign?.status === "running") {
+      setRetryNotice("Pause this campaign before deleting it.");
+      return;
+    }
+    setDeleting(true);
+    setRetryNotice(null);
+    try {
+      const res = await fetch(`/api/v1/outreach/campaigns/${campaignId}`, {
+        method: "DELETE",
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(json.error || "Failed to delete campaign");
+      }
+      setDeleteDialogOpen(false);
+      router.push("/app/outreach");
+      router.refresh();
+    } catch (err: any) {
+      setRetryNotice(err?.message || "Failed to delete campaign.");
+      setDeleteDialogOpen(false);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -251,6 +283,17 @@ export function CampaignDetailClient({
               {isDraft ? "Launch Campaign" : "Resume Campaign"}
             </Button>
           )}
+
+          <Button
+            variant="danger"
+            size="sm"
+            onClick={() => setDeleteDialogOpen(true)}
+            disabled={actionLoading}
+            icon={<Trash2 size={13} />}
+            title={isRunning ? "Pause campaign first to delete" : "Delete this campaign"}
+          >
+            Delete
+          </Button>
         </div>
       </div>
 
@@ -611,6 +654,53 @@ export function CampaignDetailClient({
           </div>
         )}
       </div>
+
+      {/* Delete Campaign Confirmation Dialog */}
+      <Dialog
+        open={deleteDialogOpen}
+        onClose={() => {
+          if (!deleting) setDeleteDialogOpen(false);
+        }}
+        title={`Delete "${campaign.name}"`}
+        description={
+          isRunning
+            ? "This campaign is currently running. Pause it first before deleting."
+            : "This hides the campaign from your campaigns list and analytics, and cancels all scheduled sends and follow-ups."
+        }
+        confirmLabel={isRunning ? undefined : deleting ? "Deleting..." : "Delete Campaign"}
+        confirmVariant="danger"
+        loading={deleting}
+        onConfirm={isRunning ? undefined : handleDeleteCampaign}
+      >
+        <div className="space-y-3 text-xs">
+          {isRunning ? (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-amber-800 dark:text-amber-300 space-y-2">
+              <p className="font-medium">
+                A running campaign must be paused first before it can be deleted.
+              </p>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                icon={<Pause size={13} />}
+                loading={actionLoading}
+                onClick={() => handleStatusChange("paused")}
+              >
+                Pause Campaign Now
+              </Button>
+            </div>
+          ) : (
+            <div className="rounded-lg border border-border bg-bgSubtle p-3 text-muted space-y-1">
+              <p>
+                • All queued initial sends and scheduled follow-ups will be cancelled immediately.
+              </p>
+              <p>
+                • Send logs, unsubscribe/suppression records, and quota history stay intact.
+              </p>
+            </div>
+          )}
+        </div>
+      </Dialog>
     </div>
   );
 }

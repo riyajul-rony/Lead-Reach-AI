@@ -1,4 +1,5 @@
 import { db } from "@/server/db";
+import { activeCampaignWhere } from "@/server/email/campaign-filters";
 
 export type PlanLimitResource =
   | "monthly_leads"
@@ -217,7 +218,7 @@ export async function getUserUsageAndLimits(userId: string): Promise<UserUsageSu
       where: { user_id: userId, status: "active" as any },
     }).catch(() => 0),
     db.outreach_campaigns.count({
-      where: { user_id: userId, status: { in: ["running", "scheduled"] } as any },
+      where: activeCampaignWhere({ user_id: userId, status: { in: ["running", "scheduled"] } as any }),
     }).catch(() => 0),
     db.usage_counters.findMany({
       where: { user_id: userId, period },

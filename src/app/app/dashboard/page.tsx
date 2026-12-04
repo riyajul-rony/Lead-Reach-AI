@@ -14,6 +14,7 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { db } from "@/server/db";
+import { activeCampaignWhere } from "@/server/email/campaign-filters";
 import { requireUser } from "@/server/auth/guards";
 import { getUserUsageAndLimits } from "@/server/billing/limits";
 import {
@@ -52,7 +53,7 @@ export default async function DashboardPage() {
     db.email_messages.count({ where: { user_id: userId, direction: "out", status: "sent" } }),
     db.email_messages.count({ where: { user_id: userId, direction: "in" } }),
     db.post_runs.count({ where: { user_id: userId, status: "pending_approval" } }),
-    db.outreach_campaigns.count({ where: { user_id: userId, status: "running" } }),
+    db.outreach_campaigns.count({ where: activeCampaignWhere({ user_id: userId, status: "running" }) }),
     db.lead_searches.findMany({
       where: { user_id: userId },
       take: 1,

@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ArrowUpRight, Send, Search, Mail, Sparkles } from "lucide-react";
 import { MODULES } from "@/lib/modules";
 import { db } from "@/server/db";
+import { activeCampaignWhere } from "@/server/email/campaign-filters";
 import { requireUser } from "@/server/auth/guards";
 import { cacheRemember } from "@/server/cache";
 import { PageHeader, Card, Badge, Button } from "@/components/ui";
@@ -24,7 +25,7 @@ export default async function HubPage() {
         db.leads.count({ where: { user_id: userId } }),
         db.email_messages.count({ where: { user_id: userId, direction: "out", status: "sent" } }),
         db.email_accounts.count({ where: { user_id: userId } }),
-        db.outreach_campaigns.count({ where: { user_id: userId } }),
+        db.outreach_campaigns.count({ where: activeCampaignWhere({ user_id: userId }) }),
       ]);
     });
 

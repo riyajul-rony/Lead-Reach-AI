@@ -3,6 +3,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { Plus, ArrowRight, Mail } from "lucide-react";
 import { requireUser } from "@/server/auth/guards";
 import { db } from "@/server/db";
+import { activeCampaignWhere } from "@/server/email/campaign-filters";
 import { getCampaignFollowUpBlockStatus } from "@/server/email/account-service";
 import { Pagination } from "@/components/pagination";
 import { PageHeader } from "@/components/ui/page-header";
@@ -30,7 +31,7 @@ export default async function FollowupOverviewPage({
 
   const [userCampaigns, totalCampaignsCount] = await Promise.all([
     db.outreach_campaigns.findMany({
-      where: { user_id: user.id },
+      where: activeCampaignWhere({ user_id: user.id }),
       take: pageSize,
       skip,
       orderBy: { created_at: "desc" },
@@ -43,7 +44,7 @@ export default async function FollowupOverviewPage({
         created_at: true,
       } satisfies Prisma.outreach_campaignsSelect,
     }),
-    db.outreach_campaigns.count({ where: { user_id: user.id } }),
+    db.outreach_campaigns.count({ where: activeCampaignWhere({ user_id: user.id }) }),
   ]);
 
   const campaignIds = userCampaigns.map((c: { id: string }) => c.id);

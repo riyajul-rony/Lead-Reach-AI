@@ -21,9 +21,13 @@ import {
   ShieldCheck,
   ArrowRight,
   Loader2,
+  MoreVertical,
+  Trash2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
+import { Dropdown } from "@/components/ui/dropdown";
 import { InfoTooltip } from "@/components/outreach/info-tooltip";
 import { OutreachTabs } from "@/components/outreach/outreach-tabs";
 
@@ -99,6 +103,9 @@ export function OutreachDashboard({
   const [filterTab, setFilterTab] = useState<"all" | "running" | "paused" | "completed" | "draft">("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
+  const [campaignToDelete, setCampaignToDelete] = useState<CampaignSummary | null>(null);
+  const [deletingCampaign, setDeletingCampaign] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Sync active tab with searchParams on browser back/forward or external link
   useEffect(() => {
@@ -149,6 +156,7 @@ export function OutreachDashboard({
   const handleStatusToggle = async (campaignId: string, currentStatus: string) => {
     const newStatus = currentStatus === "running" ? "paused" : "running";
     setActionLoadingId(campaignId);
+    setActionError(null);
     try {
       const res = await fetch(`/api/v1/outreach/campaigns/${campaignId}`, {
         method: "PATCH",
@@ -159,9 +167,40 @@ export function OutreachDashboard({
         setCampaigns((prev) =>
           prev.map((c) => (c.id === campaignId ? { ...c, status: newStatus as any } : c))
         );
+        setCampaignToDelete((prev) =>
+          prev && prev.id === campaignId ? { ...prev, status: newStatus as any } : prev
+        );
+      } else {
+        const json = await res.json().catch(() => ({}));
+        setActionError(json.error || "Failed to update campaign status.");
       }
     } finally {
       setActionLoadingId(null);
+    }
+  };
+
+  const handleDeleteCampaign = async () => {
+    if (!campaignToDelete) return;
+    if (campaignToDelete.status === "running") {
+      setActionError("Pause this campaign before deleting it.");
+      return;
+    }
+    setDeletingCampaign(true);
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/v1/outreach/campaigns/${campaignToDelete.id}`, {
+        method: "DELETE",
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(json.error || "Failed to delete campaign");
+      }
+      setCampaigns((prev) => prev.filter((c) => c.id !== campaignToDelete.id));
+      setCampaignToDelete(null);
+    } catch (err: any) {
+      setActionError(err?.message || "Failed to delete campaign.");
+    } finally {
+      setDeletingCampaign(false);
     }
   };
 
@@ -288,6 +327,21 @@ export function OutreachDashboard({
 
           {/* Campaigns Listing Container */}
           <div className="rounded-xl border border-border bg-surface p-5 space-y-4">
+            {actionError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between"
+              >
+                <span>{actionError}</span>
+                <button
+                  type="button"
+                  onClick={() => setActionError(null)}
+                  className="font-bold cursor-pointer"
+                >
+                  ×
+                </button>
+              </div>
+            )}
             {/* Search & Filter Toolbar */}
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
               {/* Filter Tabs */}
@@ -594,6 +648,31 @@ export function OutreachDashboard({
                             Details
                           </Button>
                         </Link>
+
+                        <Dropdown
+                          align="right"
+                          trigger={
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`More actions for ${c.name}`}
+                              title="Campaign actions"
+                              icon={<MoreVertical size={14} />}
+                            />
+                          }
+                          items={[
+                            {
+                              id: "delete",
+                              label: isRunning ? "Delete (Pause first)" : "Delete Campaign",
+                              icon: <Trash2 size={13} />,
+                              variant: "danger",
+                              onClick: () => {
+                                setActionError(null);
+                                setCampaignToDelete(c);
+                              },
+                            },
+                          ]}
+                        />
                       </div>
                     </div>
                   );
@@ -738,6 +817,60 @@ export function OutreachDashboard({
           </div>
         </div>
       )}
+      {/* Delete Campaign Confirmation Dialog */}
+      <Dialog
+        open={Boolean(campaignToDelete)}
+        onClose={() => {
+          if (!deletingCampaign) setCampaignToDelete(null);
+        }}
+        title={campaignToDelete ? `Delete "${campaignToDelete.name}"` : "Delete Campaign"}
+        description={
+          campaignToDelete?.status === "running"
+            ? "This campaign is currently running. Pause it first before deleting."
+            : "This removes the campaign from your campaigns list and analytics, and cancels all remaining scheduled sends and follow-ups."
+        }
+        confirmLabel={
+          campaignToDelete?.status === "running"
+            ? undefined
+            : deletingCampaign
+              ? "Deleting..."
+              : "Delete Campaign"
+        }
+        confirmVariant="danger"
+        loading={deletingCampaign}
+        onConfirm={campaignToDelete?.status === "running" ? undefined : handleDeleteCampaign}
+      >
+        {campaignToDelete && (
+          <div className="space-y-3 text-xs">
+            {campaignToDelete.status === "running" ? (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-amber-800 dark:text-amber-300 space-y-2">
+                <p className="font-medium">
+                  A running campaign cannot be deleted directly. Pause it first to stop active dispatching.
+                </p>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  icon={<Pause size={13} />}
+                  loading={actionLoadingId === campaignToDelete.id}
+                  onClick={() => handleStatusToggle(campaignToDelete.id, "running")}
+                >
+                  Pause Campaign Now
+                </Button>
+              </div>
+            ) : (
+              <div className="rounded-lg border border-border bg-bgSubtle p-3 text-muted space-y-1">
+                <p>
+                  • All pending initial sends and scheduled follow-ups for this campaign will be cancelled immediately.
+                </p>
+                <p>
+                  • Historical send logs, unsubscribes/suppressions, and monthly quota history remain intact.
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+      </Dialog>
     </div>
   );
 }
