@@ -10,6 +10,8 @@ import {
   testSmtpConnection,
   testImapConnection,
 } from "@/server/email/account-service";
+import { getAccountAdaptiveLimitSummary } from "@/server/email/adaptive-limit-service";
+import { getUtcDayStart } from "@/server/email/daily-capacity";
 import { db } from "@/server/db";
 
 export async function GET(
@@ -30,8 +32,43 @@ export async function GET(
     return NextResponse.json({ error: "Account not found" }, { status: 404 });
   }
 
+  const utcStart = getUtcDayStart(new Date());
+  const [sentToday, warmupToday] = await Promise.all([
+    db.email_messages?.count
+      ? db.email_messages.count({
+          where: {
+            email_account_id: account.id,
+            direction: "out",
+            status: "sent",
+            sent_at: { gte: utcStart },
+          },
+        }).catch(() => 0)
+      : Promise.resolve(0),
+    db.warmup_logs?.findMany
+      ? db.warmup_logs.findMany({
+          where: {
+            from_account_id: account.id,
+            status: { in: ["sent", "replied"] },
+            sent_at: { gte: utcStart },
+          },
+          select: { id: true },
+        }).then((rows: any[]) => rows.length).catch(() => 0)
+      : Promise.resolve(0),
+  ]);
+  const adaptive = await getAccountAdaptiveLimitSummary(account, {
+    campaignSentToday: sentToday,
+    warmupSentToday: warmupToday,
+  });
+
   return NextResponse.json({
-    data: sanitizeAccount(account),
+    data: {
+      ...sanitizeAccount(account),
+      effective_daily_limit: adaptive.effectiveDailyLimit,
+      remainingToday: adaptive.remainingToday,
+      sentToday,
+      warmupToday,
+      adaptive_limit: adaptive,
+    },
   });
 }
 

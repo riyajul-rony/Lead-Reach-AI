@@ -51,6 +51,7 @@ import {
   SENDING_WINDOW_DAY_OPTIONS,
 } from "@/lib/sending-window";
 import { extractPersonFirstName } from "@/lib/person-name";
+import { effectiveDailyLimit, explainEffectiveDailyLimit } from "@/lib/mailbox-daily-limit";
 
 interface EmailAccountItem {
   id: string;
@@ -61,9 +62,31 @@ interface EmailAccountItem {
   hourly_limit: number;
   daily_limit?: number;
   effective_daily_limit?: number;
+  account_type?: string | null;
+  workspace_tier?: string | null;
+  detected_age_days?: number | null;
+  ramp_started_at?: string | null;
+  start_limit_snapshot?: number | null;
+  healthy_weeks_completed?: number | null;
+  user_daily_limit?: number | null;
+  admin_daily_limit_override?: number | null;
+  warmupToday?: number | null;
+  adaptive_limit?: {
+    accountType?: string | null;
+    detectedAgeDays?: number | null;
+    hasWarmupBonus?: boolean | null;
+    startLimit?: number | null;
+    planCeiling?: number | null;
+    warmupToday?: number | null;
+    userDailyLimit?: number | null;
+    adminDailyLimitOverride?: number | null;
+  } | null;
   remainingToday?: number;
   warmup_enabled?: boolean;
   warmup_day?: number;
+  warmup_start_limit?: number | null;
+  warmup_daily_increment?: number | null;
+  warmup_max_limit?: number | null;
   provider_id?: string;
   provider?: string;
   imap_host?: string | null;
@@ -459,10 +482,14 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
         const acc = accounts.find((a) => a.id === accId);
         const prevAlloc = prev[accId];
         const assignedLeads = idx === 0 ? baseShare + remainder : baseShare;
+        const limitInfo = explainEffectiveDailyLimit(acc);
 
         next[accId] = {
           leadCount: prevAlloc !== undefined ? prevAlloc.leadCount : assignedLeads,
-          dailyLimit: prevAlloc?.dailyLimit || acc?.daily_limit || 75,
+          dailyLimit:
+            prevAlloc?.dailyLimit != null
+              ? Math.min(prevAlloc.dailyLimit, limitInfo.allowedCap)
+              : limitInfo.effectiveLimit,
           minWaitMinutes:
             prevAlloc?.minWaitMinutes ||
             Number((((acc?.min_gap_seconds || acc?.gap_seconds || 180)) / 60).toFixed(1)),
@@ -485,16 +512,18 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
 
     const totalDaily = selected.reduce((sum, a) => {
       const alloc = accountAllocations[a.id];
-      const adaptiveCap = a.effective_daily_limit ?? a.daily_limit ?? 50;
-      const requested = alloc?.dailyLimit || adaptiveCap;
-      return sum + Math.min(requested, adaptiveCap);
+      const realCap = effectiveDailyLimit(
+        alloc?.dailyLimit != null ? { ...a, user_daily_limit: alloc.dailyLimit } : a
+      );
+      return sum + realCap;
     }, 0);
 
     const todayMax = selected.reduce((sum, a) => {
       const alloc = accountAllocations[a.id];
-      const adaptiveCap = a.effective_daily_limit ?? a.daily_limit ?? 50;
-      const requested = Math.min(alloc?.dailyLimit || adaptiveCap, adaptiveCap);
-      const rem = a.remainingToday !== undefined ? Math.min(a.remainingToday, requested) : requested;
+      const realCap = effectiveDailyLimit(
+        alloc?.dailyLimit != null ? { ...a, user_daily_limit: alloc.dailyLimit } : a
+      );
+      const rem = a.remainingToday !== undefined ? Math.min(a.remainingToday, realCap) : realCap;
       return sum + Math.max(0, rem);
     }, 0);
 
@@ -511,9 +540,11 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
       const next = { ...prev };
       selectedAccountIds.forEach((id) => {
         if (next[id]) {
+          const acc = accounts.find((a) => a.id === id);
+          const cap = explainEffectiveDailyLimit(acc).allowedCap;
           next[id] = {
             ...next[id],
-            dailyLimit: p.dailyLimit,
+            dailyLimit: Math.min(p.dailyLimit, cap),
             minWaitMinutes: p.minWaitMinutes,
             maxWaitMinutes: p.maxWaitMinutes,
           };
@@ -531,9 +562,11 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
       const next = { ...prev };
       selectedAccountIds.forEach((id) => {
         if (next[id]) {
+          const acc = accounts.find((a) => a.id === id);
+          const cap = explainEffectiveDailyLimit(acc).allowedCap;
           next[id] = {
             ...next[id],
-            dailyLimit: ref.dailyLimit,
+            dailyLimit: Math.min(ref.dailyLimit, cap),
             minWaitMinutes: ref.minWaitMinutes,
             maxWaitMinutes: ref.maxWaitMinutes,
           };
@@ -1650,12 +1683,17 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                 <div className="divide-y divide-border">
                   {accounts.map((acc) => {
                     const isSelected = selectedAccountIds.includes(acc.id);
+                    const accLimitInfo = explainEffectiveDailyLimit(acc);
                     const alloc = accountAllocations[acc.id] || {
                       leadCount: 0,
-                      dailyLimit: acc.daily_limit || 75,
+                      dailyLimit: accLimitInfo.effectiveLimit,
                       minWaitMinutes: 3,
                       maxWaitMinutes: 6,
                     };
+                    const effectiveAllocDailyLimit = effectiveDailyLimit({
+                      ...acc,
+                      user_daily_limit: alloc.dailyLimit,
+                    });
                     const hourlyMax = Math.floor(60 / Math.max(0.1, alloc.minWaitMinutes || 3));
 
                     return (
@@ -1746,22 +1784,24 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                               {/* Daily Limit */}
                               <div className="space-y-1">
                                 <span className="text-[10px] text-muted uppercase font-bold block">
-                                  Daily Cap
+                                  Daily Cap (Max {accLimitInfo.allowedCap})
                                 </span>
                                 <input
                                   type="number"
                                   min={5}
-                                  max={500}
-                                  value={alloc.dailyLimit}
-                                  onChange={(e) =>
+                                  max={accLimitInfo.allowedCap}
+                                  value={effectiveAllocDailyLimit}
+                                  onChange={(e) => {
+                                    const raw = parseInt(e.target.value, 10) || 5;
+                                    const capped = Math.min(accLimitInfo.allowedCap, Math.max(5, raw));
                                     setAccountAllocations((prev) => ({
                                       ...prev,
                                       [acc.id]: {
                                         ...alloc,
-                                        dailyLimit: Math.max(5, parseInt(e.target.value, 10) || 5),
+                                        dailyLimit: capped,
                                       },
-                                    }))
-                                  }
+                                    }));
+                                  }}
                                   className="w-20 font-mono py-1 px-2 rounded border border-border bg-bgSubtle text-fg text-xs"
                                 />
                               </div>
@@ -1826,6 +1866,11 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                             </div>
                           )}
                         </div>
+                        {isSelected && accLimitInfo.summaryText && (
+                          <p className="text-[11px] text-amber-500 font-medium mt-2">
+                            {accLimitInfo.summaryText}
+                          </p>
+                        )}
                       </div>
                     );
                   })}
@@ -2377,6 +2422,26 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                     </strong>
                   </div>
                 </div>
+
+                {(() => {
+                  const cappedNotes = accounts
+                    .filter((a) => selectedAccountIds.includes(a.id))
+                    .map((a) => ({
+                      email: a.from_email,
+                      note: explainEffectiveDailyLimit(a).summaryText,
+                    }))
+                    .filter((x) => Boolean(x.note));
+                  if (cappedNotes.length === 0) return null;
+                  return (
+                    <div className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-700 dark:text-amber-300 space-y-1">
+                      {cappedNotes.map((item) => (
+                        <div key={item.email}>
+                          <strong className="font-mono">{item.email}:</strong> {item.note}
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
 
                 {/* Schedule & Safety Protections Banner */}
                 <div className="p-3 rounded-lg border border-emerald-500/20 bg-emerald-500/5 text-xs text-emerald-800 dark:text-emerald-300 space-y-1">

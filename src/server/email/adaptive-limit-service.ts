@@ -1,9 +1,15 @@
+import {
+  calculateMailboxStartLimit,
+  effectiveDailyLimit,
+  explainEffectiveDailyLimit,
+  getMailboxAgeTier,
+  normalizeMailboxPlanType,
+} from "@/lib/mailbox-daily-limit";
 import { db } from "@/server/db";
 import { logger } from "@/server/logger";
 import { evaluateAccountBouncePause } from "@/server/email/deliverability-pause";
 import {
   getAdaptiveLimitConfig,
-  normalizeAccountPlanType,
   type AdaptiveAccountPlanType,
   type AdaptiveAgeTier,
   type AdaptiveLimitConfig,
@@ -15,16 +21,7 @@ export interface AgeTierInfo {
 }
 
 export function getAccountAgeTier(detectedAgeDays?: number | null): AgeTierInfo {
-  if (detectedAgeDays == null || !Number.isFinite(detectedAgeDays) || detectedAgeDays < 30) {
-    return { tier: "under_30d", label: "< 30 days" };
-  }
-  if (detectedAgeDays <= 89) {
-    return { tier: "30_to_89d", label: "30–89 days" };
-  }
-  if (detectedAgeDays <= 364) {
-    return { tier: "90_to_364d", label: "90–364 days" };
-  }
-  return { tier: "365d_plus", label: "365+ days" };
+  return getMailboxAgeTier(detectedAgeDays);
 }
 
 export async function getHealthyWarmupDaysCount(accountId: string): Promise<number> {
@@ -58,11 +55,12 @@ export function calculateStartLimit(params: {
   config?: AdaptiveLimitConfig;
 }): number {
   const cfg = params.config || getAdaptiveLimitConfig();
-  const ceiling = cfg.planCeilings[params.planType];
-  const ageTier = getAccountAgeTier(params.detectedAgeDays).tier;
-  const baseStart = cfg.ageTierStartLimits[ageTier];
-  const withWarmup = baseStart + (params.hasWarmupBonus ? cfg.warmupBonus : 0);
-  return Math.max(cfg.floorLimit, Math.min(ceiling, withWarmup));
+  return calculateMailboxStartLimit({
+    planType: params.planType,
+    detectedAgeDays: params.detectedAgeDays,
+    hasWarmupBonus: params.hasWarmupBonus,
+    config: cfg,
+  });
 }
 
 export function computeEffectiveAdaptiveLimit(
@@ -96,87 +94,17 @@ export function computeEffectiveAdaptiveLimit(
   effectiveLimit: number;
 } {
   const cfg = opts?.config || getAdaptiveLimitConfig();
-  const planType = normalizeAccountPlanType(
-    account.account_type,
-    account.from_email,
-    account.workspace_tier
-  );
-  const planCeiling = cfg.planCeilings[planType];
-
-  // Legacy pre-Phase-6 compatibility ONLY when no Phase 6 adaptive fields are used
-  // and a legacy fixture/account uses warmup_start_limit without Phase 6 detection.
-  const hasPhase6Signals =
-    account.account_type != null ||
-    account.detected_age_days != null ||
-    account.ramp_started_at != null ||
-    account.start_limit_snapshot != null ||
-    account.user_daily_limit != null ||
-    account.admin_daily_limit_override != null;
-
-  if (
-    !hasPhase6Signals &&
-    account.warmup_enabled &&
-    account.warmup_start_limit != null &&
-    account.warmup_start_limit > 0
-  ) {
-    const day = Math.max(1, account.warmup_day || 1);
-    const start = account.warmup_start_limit;
-    const inc = account.warmup_daily_increment || 5;
-    const max = account.warmup_max_limit || 50;
-    const legacyCap = Math.min(account.daily_limit || max, start + (day - 1) * inc, max);
-    return {
-      planType,
-      planCeiling,
-      startLimit: start,
-      rampLimit: legacyCap,
-      effectiveLimit: legacyCap,
-    };
-  }
-
-  const computedStart = calculateStartLimit({
-    planType,
-    detectedAgeDays: account.detected_age_days,
-    hasWarmupBonus: Boolean(opts?.hasWarmupBonus),
+  const calc = explainEffectiveDailyLimit(account, {
+    hasWarmupBonus: opts?.hasWarmupBonus,
+    applySafetyOfficialCap: false,
     config: cfg,
   });
-
-  // Once ramp has started, start_limit_snapshot preserves the original start tier
-  const startLimit =
-    account.ramp_started_at && account.start_limit_snapshot != null
-      ? Math.max(cfg.floorLimit, Math.min(planCeiling, account.start_limit_snapshot))
-      : computedStart;
-
-  const healthyWeeks = Math.max(0, account.healthy_weeks_completed || 0);
-  const rampLimit = startLimit + cfg.weeklyIncrement * healthyWeeks;
-
-  let effectiveLimit: number;
-  if (
-    account.admin_daily_limit_override != null &&
-    Number.isFinite(account.admin_daily_limit_override)
-  ) {
-    // Admin override explicitly supersedes plan ceiling and weekly ramp up to SYSTEM_MAX_DAILY_LIMIT (default 150)
-    const adminBound = Math.max(
-      cfg.floorLimit,
-      Math.min(cfg.systemMaxDailyLimit, Math.floor(account.admin_daily_limit_override))
-    );
-    effectiveLimit =
-      account.user_daily_limit != null && Number.isFinite(account.user_daily_limit)
-        ? Math.max(cfg.floorLimit, Math.min(adminBound, Math.floor(account.user_daily_limit)))
-        : adminBound;
-  } else {
-    const bounds = [planCeiling, rampLimit];
-    if (account.user_daily_limit != null && Number.isFinite(account.user_daily_limit)) {
-      bounds.push(Math.floor(account.user_daily_limit));
-    }
-    effectiveLimit = Math.max(cfg.floorLimit, Math.min(...bounds));
-  }
-
   return {
-    planType,
-    planCeiling,
-    startLimit,
-    rampLimit,
-    effectiveLimit,
+    planType: calc.planType,
+    planCeiling: calc.planCeiling,
+    startLimit: calc.startLimit,
+    rampLimit: calc.rampLimit,
+    effectiveLimit: calc.baseEffectiveLimit,
   };
 }
 
@@ -206,9 +134,11 @@ export async function getAccountAdaptiveLimitSummary(
   const usedToday = counts?.campaignSentToday ?? 0;
   const warmupToday = counts?.warmupSentToday ?? 0;
   const officialLimit = cfg.providerOfficialLimits[calc.planType];
-  const maxCombined50 = Math.floor(officialLimit * cfg.safetyOfficialLimitFraction);
-  const remaining50PctCap = Math.max(0, maxCombined50 - warmupToday);
-  const todayEffectiveCap = Math.min(calc.effectiveLimit, remaining50PctCap);
+  const todayEffectiveCap = effectiveDailyLimit(account, {
+    hasWarmupBonus,
+    warmupSentToday: warmupToday,
+    config: cfg,
+  });
 
   const isRateLimitedNow = Boolean(
     account.rate_limited_until && new Date(account.rate_limited_until) > now
@@ -564,6 +494,17 @@ export async function setAdminAccountDailyLimitOverride(params: {
   const account = await db.email_accounts.findUnique({ where: { id: params.accountId } });
   if (!account) {
     throw new Error("Email account not found");
+  }
+
+  const planType = normalizeMailboxPlanType(
+    account.account_type,
+    account.from_email,
+    account.workspace_tier
+  );
+  if (planType === "free_gmail" && params.overrideLimit !== null) {
+    throw new Error(
+      "Free Gmail accounts are hard-capped at 50/day. Admin daily limit overrides apply only to Google Workspace or custom-domain mailboxes."
+    );
   }
 
   const warmupDays = await getHealthyWarmupDaysCount(account.id);

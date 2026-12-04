@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import { requireUser } from "@/server/auth/guards";
 import { listEmailAccounts } from "@/server/email/account-service";
+import { effectiveDailyLimit } from "@/lib/mailbox-daily-limit";
 import { getTrialStatus } from "@/server/billing/trial";
 import {
   EmailAccountsManager,
@@ -48,7 +49,8 @@ export default async function TopLevelEmailAccountsPage() {
     initialAccounts = (accountsRaw || []).map((a: any) => ({
       ...a,
       hourly_limit: a.hourly_limit || 25,
-      daily_limit: a.daily_limit || 50,
+      daily_limit: a.daily_limit ?? 50,
+      effective_daily_limit: a.effective_daily_limit ?? effectiveDailyLimit(a),
       status: a.status || "active",
     }));
   } catch (err: any) {

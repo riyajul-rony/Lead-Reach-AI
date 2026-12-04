@@ -49,6 +49,8 @@ interface SendingSpeedCardProps {
   dailyLimit: number;
   minWaitMinutes: number;
   maxWaitMinutes: number;
+  maxDailyLimit?: number;
+  limitNote?: string | null;
   planMaxHourlyLimit?: number;
   onChange: (values: SendingSpeedValues) => void;
   compact?: boolean;
@@ -61,6 +63,8 @@ export function SendingSpeedCard({
   dailyLimit,
   minWaitMinutes,
   maxWaitMinutes,
+  maxDailyLimit,
+  limitNote,
   planMaxHourlyLimit = 25,
   onChange,
   compact = false,
@@ -68,6 +72,8 @@ export function SendingSpeedCard({
   onApplyToAll,
   className = "",
 }: SendingSpeedCardProps) {
+  const effectiveMax = Math.max(5, Math.min(500, Math.floor(maxDailyLimit ?? 300)));
+  const clampedDisplayLimit = Math.min(Math.max(Math.floor(dailyLimit) || 5, 5), effectiveMax);
   // Calculated max per hour based on shortest wait time: floor(60 / minWaitMinutes)
   const calculatedMaxPerHour = useMemo(() => {
     const validMin = Math.max(0.5, Number(minWaitMinutes) || 1);
@@ -79,8 +85,9 @@ export function SendingSpeedCard({
   // Active preset detection
   const activePresetKey = useMemo<SpeedPresetKey | null>(() => {
     for (const [key, p] of Object.entries(SPEED_PRESETS) as [SpeedPresetKey, any][]) {
+      const targetLimit = Math.min(p.dailyLimit, effectiveMax);
       if (
-        p.dailyLimit === dailyLimit &&
+        targetLimit === clampedDisplayLimit &&
         Math.abs(p.minWaitMinutes - minWaitMinutes) < 0.1 &&
         Math.abs(p.maxWaitMinutes - maxWaitMinutes) < 0.1
       ) {
@@ -88,19 +95,20 @@ export function SendingSpeedCard({
       }
     }
     return null;
-  }, [dailyLimit, minWaitMinutes, maxWaitMinutes]);
+  }, [clampedDisplayLimit, effectiveMax, minWaitMinutes, maxWaitMinutes]);
 
   const handlePresetSelect = (presetKey: SpeedPresetKey) => {
     const p = SPEED_PRESETS[presetKey];
     onChange({
-      dailyLimit: p.dailyLimit,
+      dailyLimit: Math.min(p.dailyLimit, effectiveMax),
       minWaitMinutes: p.minWaitMinutes,
       maxWaitMinutes: p.maxWaitMinutes,
     });
   };
 
   const handleDailyLimitChange = (newLimit: number) => {
-    const clamped = Math.min(Math.max(Number(newLimit) || 10, 5), 500);
+    const parsed = Number(newLimit);
+    const clamped = Math.min(Math.max(Number.isFinite(parsed) ? Math.floor(parsed) : 5, 5), effectiveMax);
     onChange({
       dailyLimit: clamped,
       minWaitMinutes,
@@ -137,8 +145,8 @@ export function SendingSpeedCard({
               <input
                 type="number"
                 min={5}
-                max={500}
-                value={dailyLimit}
+                max={effectiveMax}
+                value={clampedDisplayLimit}
                 onChange={(e) => handleDailyLimitChange(Number(e.target.value))}
                 className="input h-7 text-xs w-full font-mono px-2"
               />
@@ -235,16 +243,16 @@ export function SendingSpeedCard({
         <div className="flex items-center justify-between text-xs">
           <label className="font-medium text-fg flex items-center gap-1.5">
             <span>Send up to</span>
-            <span className="font-semibold text-primary">{dailyLimit} emails per day</span>
+            <span className="font-semibold text-primary">{clampedDisplayLimit} emails per day</span>
             <InfoTooltip
               title="Daily Sending Limit"
-              content="Total emails this inbox will dispatch per day. For new inboxes, start with 10–25/day. For aged accounts, 50–100/day is recommended."
+              content={`Total emails this inbox will dispatch per day (max allowed: ${effectiveMax}/day). New or warming inboxes are automatically ramped safely.`}
             />
           </label>
           <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => handleDailyLimitChange(dailyLimit - 10)}
+              onClick={() => handleDailyLimitChange(clampedDisplayLimit - 5)}
               className="w-6 h-6 rounded border border-border bg-bgSubtle hover:bg-surfaceHover text-fg flex items-center justify-center font-bold text-xs"
             >
               -
@@ -252,15 +260,15 @@ export function SendingSpeedCard({
             <input
               type="number"
               min={5}
-              max={500}
-              step={5}
-              value={dailyLimit}
+              max={effectiveMax}
+              step={1}
+              value={clampedDisplayLimit}
               onChange={(e) => handleDailyLimitChange(Number(e.target.value))}
               className="input h-6 w-16 text-xs text-center font-mono px-1"
             />
             <button
               type="button"
-              onClick={() => handleDailyLimitChange(dailyLimit + 10)}
+              onClick={() => handleDailyLimitChange(clampedDisplayLimit + 5)}
               className="w-6 h-6 rounded border border-border bg-bgSubtle hover:bg-surfaceHover text-fg flex items-center justify-center font-bold text-xs"
             >
               +
@@ -271,19 +279,23 @@ export function SendingSpeedCard({
         {/* Range Slider */}
         <input
           type="range"
-          min={10}
-          max={300}
-          step={5}
-          value={dailyLimit}
+          min={5}
+          max={effectiveMax}
+          step={1}
+          value={clampedDisplayLimit}
           onChange={(e) => handleDailyLimitChange(Number(e.target.value))}
           className="w-full accent-primary h-1.5 bg-bgSubtle rounded-lg cursor-pointer"
         />
         <div className="flex justify-between text-[10px] text-muted">
-          <span>10 (Slow start for new inboxes)</span>
-          <span>75 (Recommended)</span>
-          <span>150</span>
-          <span>300 (High Volume)</span>
+          <span>5 (Min)</span>
+          <span>{Math.max(5, Math.round((5 + effectiveMax) / 2))}</span>
+          <span>{effectiveMax} (Allowed max)</span>
         </div>
+        {limitNote && (
+          <p className="text-[11px] text-amber-500 font-medium pt-0.5" data-testid="daily-limit-explanation">
+            {limitNote}
+          </p>
+        )}
       </div>
 
       {/* Control 2: Random Human Delay Between Emails */}

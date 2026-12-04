@@ -22,6 +22,7 @@ import {
   getCampaignVariantStats,
 } from "@/server/email/variant-service";
 import { extractPersonFirstName, normalizePersonName } from "@/lib/person-name";
+import { explainEffectiveDailyLimit } from "@/lib/mailbox-daily-limit";
 import { isPrismaInvalidUuidError, shouldRejectInvalidUuid } from "@/lib/route-id";
 
 export class CampaignNotFoundError extends Error {
@@ -310,8 +311,17 @@ export async function createOutreachCampaign(userId: string, input: CreateCampai
         (alloc.dailyLimit || alloc.minWaitMinutes || alloc.maxWaitMinutes)
       ) {
         try {
+          const targetAcc = userAccountMap.get(alloc.accountId);
           const updateData: any = {};
-          if (alloc.dailyLimit) updateData.daily_limit = Math.min(Math.max(alloc.dailyLimit, 5), 500);
+          if (alloc.dailyLimit) {
+            const limitInfo = explainEffectiveDailyLimit(targetAcc);
+            const hardBound = limitInfo.planType === "free_gmail" ? limitInfo.hardCap : 500;
+            const requested = Math.min(Math.max(Math.floor(alloc.dailyLimit), 5), hardBound);
+            updateData.daily_limit = requested;
+            if (requested <= limitInfo.allowedCap) {
+              updateData.user_daily_limit = requested;
+            }
+          }
           if (alloc.minWaitMinutes) {
             updateData.min_gap_seconds = Math.max(Math.round(alloc.minWaitMinutes * 60), 30);
             updateData.gap_seconds = updateData.min_gap_seconds;

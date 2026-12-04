@@ -74,6 +74,7 @@ export async function POST(
 
     return NextResponse.json({
       data: {
+        effective_daily_limit: adaptive.effectiveDailyLimit,
         adaptive_limit: adaptive,
         warning: result.warning || null,
       },
