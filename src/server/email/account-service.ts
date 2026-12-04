@@ -1,4 +1,5 @@
 import nodemailer from "nodemailer";
+import { effectiveDailyLimit, normalizeMailboxPlanType } from "@/lib/mailbox-daily-limit";
 import { db } from "@/server/db";
 import { encrypt, decrypt } from "@/server/crypto";
 import { logger } from "@/server/logger";
@@ -117,7 +118,7 @@ export function getEffectiveAccountDailyLimit(account: {
   warmup_daily_increment?: number | null;
   warmup_max_limit?: number | null;
 }): number {
-  return computeEffectiveAdaptiveLimit(account).effectiveLimit;
+  return effectiveDailyLimit(account);
 }
 
 const IMAP_ERROR_PATTERN = /^imap\b|imap.*(failed|authorization|authentication|error)/i;
@@ -1001,13 +1002,26 @@ export async function updateEmailAccount(
         ...dataPayload,
         user_daily_limit: null,
       };
-      const maxAdaptiveAllowed = computeEffectiveAdaptiveLimit(nextAccountState).effectiveLimit;
+      const maxAdaptiveAllowed = effectiveDailyLimit(nextAccountState, {
+        applySafetyOfficialCap: false,
+      });
+      const planType = normalizeMailboxPlanType(
+        nextAccountState.account_type,
+        nextAccountState.from_email,
+        nextAccountState.workspace_tier
+      );
+      if (planType === "free_gmail" && parsedUserLimit > 50) {
+        throw new Error("Free Gmail mailboxes have a hard daily limit of 50/day.");
+      }
       if (parsedUserLimit > maxAdaptiveAllowed) {
         throw new Error(
           `You can set a lower daily limit, but never higher than the adaptive limit of ${maxAdaptiveAllowed}.`
         );
       }
       dataPayload.user_daily_limit = parsedUserLimit;
+      if (updates.daily_limit === undefined) {
+        dataPayload.daily_limit = parsedUserLimit;
+      }
     }
   }
 

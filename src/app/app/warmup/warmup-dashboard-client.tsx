@@ -24,6 +24,7 @@ import {
   getActiveAccountsWithWarmupOff,
   getReplyCapabilityInfo,
 } from "@/lib/warmup-ui";
+import { explainEffectiveDailyLimit } from "@/lib/mailbox-daily-limit";
 
 export interface WarmupAccountItem {
   id: string;
@@ -46,6 +47,25 @@ export interface WarmupAccountItem {
   warmup_start_limit?: number;
   warmup_daily_increment?: number;
   warmup_max_limit?: number;
+  daily_limit?: number | null;
+  user_daily_limit?: number | null;
+  admin_daily_limit_override?: number | null;
+  account_type?: string | null;
+  workspace_tier?: string | null;
+  detected_age_days?: number | null;
+  ramp_started_at?: string | null;
+  start_limit_snapshot?: number | null;
+  healthy_weeks_completed?: number | null;
+  adaptive_limit?: {
+    accountType?: string | null;
+    detectedAgeDays?: number | null;
+    hasWarmupBonus?: boolean | null;
+    startLimit?: number | null;
+    planCeiling?: number | null;
+    warmupToday?: number | null;
+    userDailyLimit?: number | null;
+    adminDailyLimitOverride?: number | null;
+  } | null;
   effective_daily_limit?: number;
   sentToday?: number;
 }
@@ -523,13 +543,18 @@ export function WarmupDashboardClient({
                         <span>
                           · Today&apos;s effective daily limit:{" "}
                           <strong className="text-fg">
-                            {acc.effective_daily_limit ?? acc.warmup_start_limit ?? 10}/day
+                            {explainEffectiveDailyLimit(acc).effectiveLimit}/day
                           </strong>
                         </span>
                         {acc.sentToday !== undefined && (
                           <span>· Sent today: {acc.sentToday}</span>
                         )}
                       </div>
+                      {explainEffectiveDailyLimit(acc).summaryText && (
+                        <p className="text-[11px] text-amber-500 font-medium mt-1">
+                          {explainEffectiveDailyLimit(acc).summaryText}
+                        </p>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0 flex-wrap">

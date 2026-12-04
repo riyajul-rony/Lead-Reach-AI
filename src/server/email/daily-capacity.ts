@@ -1,6 +1,10 @@
 import { db } from "@/server/db";
 import { logger } from "@/server/logger";
 import { getRedisConnection } from "@/server/queues";
+import {
+  effectiveDailyLimit,
+  explainEffectiveDailyLimit,
+} from "@/lib/mailbox-daily-limit";
 import { getAdaptiveLimitConfig } from "@/server/email/adaptive-limit-config";
 import {
   computeEffectiveAdaptiveLimit,
@@ -139,7 +143,11 @@ export async function getAccountDailyCapacitySnapshot(
   const remaining50PctCampaignCap = Math.max(0, safetyMaxCombined - warmupSentToday);
 
   // Safety invariant: campaign + warmup sends <= 50% of official limit; reduce campaign cap first.
-  const effectiveCampaignDailyCap = Math.min(calc.effectiveLimit, remaining50PctCampaignCap);
+  const effectiveCampaignDailyCap = effectiveDailyLimit(account, {
+    hasWarmupBonus,
+    warmupSentToday,
+    config: cfg,
+  });
 
   const reservationKey = `${account.id}:${utcDayKey}`;
   const reservedInFlight = inFlightDayReservations.get(reservationKey) || 0;
@@ -337,8 +345,9 @@ export async function ensureAccountRampStarted(account: any, now: Date = new Dat
   try {
     const cfg = getAdaptiveLimitConfig();
     const hasWarmupBonus = (await getHealthyWarmupDaysCount(account.id)) >= cfg.warmupRequiredDays;
-    const calc = computeEffectiveAdaptiveLimit(account, {
+    const calc = explainEffectiveDailyLimit(account, {
       hasWarmupBonus,
+      applySafetyOfficialCap: false,
       config: cfg,
     });
     await db.email_accounts.update({

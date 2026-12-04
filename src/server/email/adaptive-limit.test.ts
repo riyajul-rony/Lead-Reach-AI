@@ -400,8 +400,9 @@ describe("Task 6 — Adaptive Daily Sending Limits & Profile Detection", () => {
         id: uid("acc-rbac"),
         user_id: userId,
         label: "RBAC Inbox",
-        from_email: "alex@gmail.com",
-        account_type: "free_gmail",
+        from_email: "alex@acme.io",
+        account_type: "workspace_paid",
+        workspace_tier: "paid",
         detected_age_days: 100,
         start_limit_snapshot: 30,
         current_daily_limit: 30,
@@ -495,14 +496,15 @@ describe("Task 6 — Adaptive Daily Sending Limits & Profile Detection", () => {
         id: uid("acc-50pct"),
         user_id: userId,
         label: "Safety 50",
-        from_email: "safety@gmail.com",
-        account_type: "free_gmail",
+        from_email: "safety@acme.io",
+        account_type: "workspace_paid",
+        workspace_tier: "paid",
         admin_daily_limit_override: 100,
         status: "active",
       },
     });
     const todayMid = new Date(getUtcDayStart().getTime() + 3600_000);
-    for (let i = 0; i < 246; i++) {
+    for (let i = 0; i < 996; i++) {
       await db.warmup_logs.create({
         data: {
           from_account_id: acc50.id,
@@ -513,10 +515,59 @@ describe("Task 6 — Adaptive Daily Sending Limits & Profile Detection", () => {
       });
     }
     const snap = await getAccountDailyCapacitySnapshot(acc50, todayMid);
-    expect(snap.safetyMaxCombined).toBe(250);
-    expect(snap.warmupSentToday).toBe(246);
+    expect(snap.safetyMaxCombined).toBe(1000);
+    expect(snap.warmupSentToday).toBe(996);
     expect(snap.remaining50PctCampaignCap).toBe(4);
     expect(snap.effectiveCampaignDailyCap).toBe(4);
+  });
+
+  it("enforces mandatory 50/day hard cap on free Gmail even with admin override or legacy high daily_limit", async () => {
+    const userId = uid("user-gmail-cap");
+    const adminId = uid("admin-gmail-cap");
+    const gmailAcc = await db.email_accounts.create({
+      data: {
+        id: uid("acc-gmail-hardcap"),
+        user_id: userId,
+        label: "Aged Gmail",
+        from_email: "aged.sender@gmail.com",
+        account_type: "free_gmail",
+        detected_age_days: 500,
+        healthy_weeks_completed: 4,
+        daily_limit: 300,
+        admin_daily_limit_override: 120,
+        status: "active",
+      },
+    });
+
+    const calc = computeEffectiveAdaptiveLimit(gmailAcc, { hasWarmupBonus: true });
+    expect(calc.planCeiling).toBe(50);
+    expect(calc.effectiveLimit).toBe(50);
+
+    const snap = await getAccountDailyCapacitySnapshot(gmailAcc, new Date());
+    expect(snap.adaptiveCap).toBe(50);
+    expect(snap.effectiveCampaignDailyCap).toBe(50);
+
+    await expect(
+      setAdminAccountDailyLimitOverride({
+        adminId,
+        accountId: gmailAcc.id,
+        overrideLimit: 120,
+        reason: "Attempted Gmail override",
+      })
+    ).rejects.toThrow(/hard-capped at 50\/day/i);
+
+    mockGetSessionUser.mockResolvedValue({ user: { id: adminId, role: "admin" } });
+    const reqGmail = new NextRequest(
+      `http://localhost/api/v1/admin/email-accounts/${gmailAcc.id}/limit-override`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ overrideLimit: 90 }),
+      }
+    );
+    const resGmail = await adminLimitOverridePatch(reqGmail, {
+      params: Promise.resolve({ id: gmailAcc.id }),
+    });
+    expect(resGmail.status).toBe(400);
   });
 
   it("postpones recipient on Gmail 550 5.4.5 rate-limit without failing lead and marks account rate-limited until UTC midnight", async () => {

@@ -165,7 +165,7 @@ export function AccountLimitOverrideControl({
                     Ceiling: <strong className="text-fg">{al.planCeiling}/day</strong> ·
                     Health: <strong className="text-fg">{al.healthStatus}</strong>
                     {al.userDailyLimit !== null ? ` · User cap: ${al.userDailyLimit}/day` : ""}
-                    {al.adminDailyLimitOverride !== null
+                    {al.accountType !== "free_gmail" && al.adminDailyLimitOverride !== null
                       ? ` · Current override: ${al.adminDailyLimitOverride}/day`
                       : ""}
                   </p>
@@ -173,7 +173,13 @@ export function AccountLimitOverrideControl({
               </div>
             </div>
 
-            {canEdit && (
+            {canEdit && al?.accountType === "free_gmail" && (
+              <p className="text-[11px] text-amber-500 font-medium">
+                Free Gmail mailboxes have a mandatory 50/day hard cap. Admin overrides apply only to Google Workspace or custom-domain mailboxes.
+              </p>
+            )}
+
+            {canEdit && al?.accountType !== "free_gmail" && (
               <div className="flex flex-wrap items-end gap-2">
                 <div className="w-36">
                   <label className="text-[10px] font-semibold text-muted uppercase block mb-1">

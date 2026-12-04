@@ -1,6 +1,11 @@
-export type AdaptiveAccountPlanType = "free_gmail" | "workspace_trial" | "workspace_paid";
-export type AdaptiveWorkspaceTier = "trial" | "paid";
-export type AdaptiveAgeTier = "under_30d" | "30_to_89d" | "90_to_364d" | "365d_plus";
+import {
+  normalizeMailboxPlanType,
+  type AdaptiveAccountPlanType,
+  type AdaptiveWorkspaceTier,
+  type AdaptiveAgeTier,
+} from "@/lib/mailbox-daily-limit";
+
+export type { AdaptiveAccountPlanType, AdaptiveWorkspaceTier, AdaptiveAgeTier };
 
 export interface AdaptiveLimitConfig {
   planCeilings: Record<AdaptiveAccountPlanType, number>;
@@ -74,14 +79,5 @@ export function normalizeAccountPlanType(
   fromEmail?: string | null,
   workspaceTier?: string | null
 ): AdaptiveAccountPlanType {
-  if (rawType === "free_gmail" || rawType === "workspace_trial" || rawType === "workspace_paid") {
-    if (rawType !== "free_gmail" && workspaceTier === "paid") return "workspace_paid";
-    if (rawType !== "free_gmail" && workspaceTier === "trial") return "workspace_trial";
-    return rawType;
-  }
-  const domain = (fromEmail || "").split("@")[1]?.toLowerCase().trim() || "";
-  if (domain === "gmail.com" || domain === "googlemail.com") {
-    return "free_gmail";
-  }
-  return workspaceTier === "paid" ? "workspace_paid" : "workspace_trial";
+  return normalizeMailboxPlanType(rawType, fromEmail, workspaceTier);
 }

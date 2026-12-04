@@ -41,6 +41,7 @@ import {
   GmailAppPasswordGuide,
   stripAppPasswordSpaces,
 } from "@/components/warmup/gmail-app-password-guide";
+import { effectiveDailyLimit, explainEffectiveDailyLimit } from "@/lib/mailbox-daily-limit";
 
 export interface EmailAccount {
   id: string;
@@ -97,6 +98,11 @@ export interface EmailAccount {
   sentToday?: number;
   warmupToday?: number;
   workspace_tier?: "trial" | "paid" | string | null;
+  account_type?: string | null;
+  detected_age_days?: number | null;
+  ramp_started_at?: string | null;
+  start_limit_snapshot?: number | null;
+  healthy_weeks_completed?: number | null;
   user_daily_limit?: number | null;
   admin_daily_limit_override?: number | null;
   adaptive_limit?: {
@@ -755,6 +761,17 @@ export function EmailAccountsManager({
     if (!editingAccount) return;
     setSaving(true);
     try {
+      const currentLimitInfo = explainEffectiveDailyLimit(editingAccount);
+      const userAdjustedDailyLimit =
+        editingAccount.user_daily_limit !== undefined &&
+        editingAccount.user_daily_limit !== null
+          ? editingAccount.user_daily_limit
+          : null;
+      const syncedDailyLimit =
+        userAdjustedDailyLimit !== null
+          ? userAdjustedDailyLimit
+          : editingAccount.daily_limit;
+
       const res = await fetch(`/api/v1/email-accounts/${editingAccount.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -766,11 +783,11 @@ export function EmailAccountsManager({
           reply_inbox_account_id: editingAccount.reply_inbox_account_id || null,
           signature: editingAccount.signature || undefined,
           hourly_limit: editingAccount.hourly_limit,
-          daily_limit: editingAccount.daily_limit,
+          daily_limit: syncedDailyLimit,
           user_daily_limit:
-            editingAccount.user_daily_limit === undefined
-              ? null
-              : editingAccount.user_daily_limit,
+            userAdjustedDailyLimit !== null
+              ? Math.min(userAdjustedDailyLimit, currentLimitInfo.allowedCap)
+              : null,
           gap_seconds: editingAccount.min_gap_seconds || editingAccount.gap_seconds || 180,
           min_gap_seconds: editingAccount.min_gap_seconds || editingAccount.gap_seconds || 180,
           max_gap_seconds: editingAccount.max_gap_seconds || 420,
@@ -819,7 +836,7 @@ export function EmailAccountsManager({
 
   const totalHourlyCap = accounts.reduce((acc, a) => acc + (a.hourly_limit || 25), 0);
   const totalDailyCap = accounts.reduce(
-    (acc, a) => acc + (a.effective_daily_limit || a.daily_limit || 150),
+    (acc, a) => acc + effectiveDailyLimit(a),
     0
   );
 
@@ -1069,7 +1086,8 @@ export function EmailAccountsManager({
             const isOAuth = account.provider === "gmail_api";
             const testResult = testResults[account.id];
             const isActive = account.status === "active";
-            const effectiveLimit = account.effective_daily_limit || account.daily_limit;
+            const limitInfo = explainEffectiveDailyLimit(account);
+            const effectiveLimit = limitInfo.effectiveLimit;
             const minGap = account.min_gap_seconds || account.gap_seconds || 180;
             const maxGap = account.max_gap_seconds || 420;
             const hasDirectImap = Boolean(account.imap_host && account.has_imap_password);
@@ -1148,13 +1166,13 @@ export function EmailAccountsManager({
                       <div className="text-[11px] text-muted flex items-center gap-3 mt-0.5 flex-wrap">
                         <span>{account.label || "Inbox"}</span>
                         {account.from_name && <span>· {account.from_name}</span>}
-                        <span>· {account.adaptive_limit?.effectiveDailyLimit ?? effectiveLimit}/day</span>
+                        <span>· {effectiveLimit}/day</span>
                         <span>
                           · {Math.round(minGap / 60)}–{Math.round(maxGap / 60)} min gap
                         </span>
                         {account.adaptive_limit ? (
                           <span>
-                            · Used today: {account.adaptive_limit.usedToday}/{account.adaptive_limit.effectiveDailyLimit}
+                            · Used today: {account.adaptive_limit.usedToday}/{effectiveLimit}
                           </span>
                         ) : (
                           account.sentToday !== undefined && (
@@ -1164,6 +1182,11 @@ export function EmailAccountsManager({
                           )
                         )}
                       </div>
+                      {limitInfo.summaryText && (
+                        <p className="text-[11px] text-amber-500 font-medium mt-1">
+                          {limitInfo.summaryText}
+                        </p>
+                      )}
 
                       {account.adaptive_limit && (() => {
                         const al = account.adaptive_limit;
@@ -1889,52 +1912,33 @@ export function EmailAccountsManager({
                 </div>
               </div>
 
-              {/* Sending Speed Card in Edit Settings Modal */}
-              <SendingSpeedCard
-                dailyLimit={editingAccount.daily_limit || 75}
-                minWaitMinutes={Number((((editingAccount.min_gap_seconds || editingAccount.gap_seconds || 180)) / 60).toFixed(1))}
-                maxWaitMinutes={Number((((editingAccount.max_gap_seconds || 420)) / 60).toFixed(1))}
-                onChange={(vals) => {
-                  setEditingAccount({
-                    ...editingAccount,
-                    daily_limit: vals.dailyLimit,
-                    min_gap_seconds: Math.round(vals.minWaitMinutes * 60),
-                    max_gap_seconds: Math.round(vals.maxWaitMinutes * 60),
-                    gap_seconds: Math.round(vals.minWaitMinutes * 60),
-                  });
-                }}
-              />
-
-              {/* Optional user lower daily cap */}
-              <div className="p-3 rounded-lg bg-bgSubtle border border-border space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs font-semibold text-fg">
-                    Custom Daily Limit Cap (Optional, lower only)
-                  </label>
-                  {editingAccount.adaptive_limit && (
-                    <span className="text-[11px] text-muted font-mono">
-                      Adaptive max: {editingAccount.adaptive_limit.planCeiling}/day
-                    </span>
-                  )}
-                </div>
-                <input
-                  type="number"
-                  min={5}
-                  placeholder="Leave blank to use automatic adaptive limit"
-                  value={editingAccount.user_daily_limit ?? ""}
-                  onChange={(e) => {
-                    const raw = e.target.value.trim();
-                    setEditingAccount({
-                      ...editingAccount,
-                      user_daily_limit: raw === "" ? null : Math.max(5, Number(raw) || 5),
-                    });
-                  }}
-                  className="input w-full text-xs h-9"
-                />
-                <p className="text-[10px] text-muted">
-                  You can lower your daily sending cap below the adaptive limit (minimum 5/day). Raising above the adaptive limit requires admin approval.
-                </p>
-              </div>
+              {/* Unified Daily Sending Speed & Cap Slider in Edit Settings Modal */}
+              {(() => {
+                const editLimitInfo = explainEffectiveDailyLimit(editingAccount);
+                return (
+                  <SendingSpeedCard
+                    dailyLimit={editLimitInfo.effectiveLimit}
+                    maxDailyLimit={editLimitInfo.allowedCap}
+                    limitNote={editLimitInfo.summaryText}
+                    minWaitMinutes={Number((((editingAccount.min_gap_seconds || editingAccount.gap_seconds || 180)) / 60).toFixed(1))}
+                    maxWaitMinutes={Number((((editingAccount.max_gap_seconds || 420)) / 60).toFixed(1))}
+                    onChange={(vals) => {
+                      const prevDisplayed = editLimitInfo.effectiveLimit;
+                      const limitChanged = vals.dailyLimit !== prevDisplayed;
+                      setEditingAccount({
+                        ...editingAccount,
+                        daily_limit: limitChanged ? vals.dailyLimit : editingAccount.daily_limit,
+                        user_daily_limit: limitChanged
+                          ? vals.dailyLimit
+                          : editingAccount.user_daily_limit,
+                        min_gap_seconds: Math.round(vals.minWaitMinutes * 60),
+                        max_gap_seconds: Math.round(vals.maxWaitMinutes * 60),
+                        gap_seconds: Math.round(vals.minWaitMinutes * 60),
+                      });
+                    }}
+                  />
+                );
+              })()}
 
               <div>
                 <label className="text-xs font-medium text-fg block mb-1">Timezone</label>
