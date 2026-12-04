@@ -19,6 +19,8 @@ export type ConnectedAccount = {
   accessToken: string;
   refreshToken?: string;
   expiresInSeconds?: number;
+  expiresAt?: Date | null;
+  tokenLast4?: string;
   scopes: string[];
 };
 
@@ -41,6 +43,7 @@ export interface SocialProvider {
     aspectRatios: string[];
   };
   getAuthUrl(state: string, redirectUri: string): string;
+  getAuthUrlAsync?(state: string, redirectUri: string): Promise<string>;
   handleCallback(code: string, redirectUri: string): Promise<ConnectedAccount[]>;
   publish(accountToken: string, externalId: string, post: PostContent): Promise<PublishResult>;
 }

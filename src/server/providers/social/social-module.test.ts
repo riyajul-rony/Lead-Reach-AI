@@ -435,15 +435,21 @@ describe("Phase 5: Social Media Auto Post (Facebook, Instagram, LinkedIn)", () =
     });
 
     it("redirects authenticated user to Meta OAuth URL with encrypted state", async () => {
-      mockSession.mockResolvedValue(user1);
-      const req = new NextRequest("http://localhost:3000/api/v1/social/oauth/facebook?action=authorize");
-      const res = await OAuthRoute.GET(req, { params: Promise.resolve({ provider: "facebook" }) });
+      vi.stubEnv("META_APP_ID", "test-meta-app-id");
+      vi.stubEnv("META_APP_SECRET", "test-meta-app-secret");
+      try {
+        mockSession.mockResolvedValue(user1);
+        const req = new NextRequest("http://localhost:3000/api/v1/social/oauth/facebook?action=authorize");
+        const res = await OAuthRoute.GET(req, { params: Promise.resolve({ provider: "facebook" }) });
 
-      expect(res.status).toBe(307);
-      const location = res.headers.get("location");
-      expect(location).toContain("facebook.com");
-      expect(location).toContain("dialog/oauth");
-      expect(location).toContain("state=");
+        expect(res.status).toBe(307);
+        const location = res.headers.get("location");
+        expect(location).toContain("facebook.com");
+        expect(location).toContain("dialog/oauth");
+        expect(location).toContain("state=");
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
   });
 });

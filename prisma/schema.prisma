@@ -473,6 +473,7 @@ model social_accounts {
   picture_url        String?
   access_token_enc   String?
   refresh_token_enc  String?
+  token_last4        String?
   token_expires_at   DateTime?           @db.Timestamptz
   scopes             String[]
   status             SocialAccountStatus @default(active)
@@ -483,6 +484,7 @@ model social_accounts {
   campaigns          social_campaigns[]
 
   @@unique([user_id, provider, external_id])
+  @@index([user_id, status])
 }
 
 model google_connections {

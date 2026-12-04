@@ -2,7 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/server/auth/session";
 import { db, scoped } from "@/server/db";
 import { getSocialProvider } from "@/server/providers/social/registry";
-import { decrypt } from "@/server/crypto";
+import {
+  SocialReconnectRequiredError,
+  ensureValidSocialToken,
+  handleSocialPublishError,
+} from "@/server/providers/social/token-service";
 import { trackUsageIncrement } from "@/server/billing/usage-tracker";
 import { assertTrialActive, isTrialExpiredError } from "@/server/billing/trial";
 import { trialExpiredJsonResponse } from "@/server/billing/trial-response";
@@ -75,39 +79,22 @@ export async function POST(
   }
 
   let token = "";
-  if (socialAccount.access_token_enc) {
-    try {
-      token = decrypt(socialAccount.access_token_enc);
-    } catch {
-      if (!isDevOrTest) {
-        const errMsg = "Failed to decrypt social account token. Please reconnect your social account.";
-        await db.post_runs.update({
-          where: scoped(session.user.id, { id }),
-          data: { status: "failed", error_message: errMsg },
-        });
-        return NextResponse.json({ error: errMsg }, { status: 500 });
-      }
-      token = "mock_access_token";
-    }
-  } else if (isDevOrTest) {
-    token = "mock_access_token";
-  }
-
-  const isPlaceholderMockToken =
-    !token ||
-    token === "mock_token_dev" ||
-    token === "mock_dev_token" ||
-    token === "mock_access_token" ||
-    /^token_\d+$/.test(token);
-
-  if (!isDevOrTest && isPlaceholderMockToken) {
+  try {
+    const validated = await ensureValidSocialToken(socialAccount);
+    token = validated.token;
+  } catch (err: any) {
     const errMsg =
-      "Social account does not have a valid access token. Please reconnect your account via OAuth.";
+      err instanceof SocialReconnectRequiredError
+        ? err.message
+        : "Social account requires reconnection. Please reconnect via Official OAuth.";
     await db.post_runs.update({
       where: scoped(session.user.id, { id }),
       data: { status: "failed", error_message: errMsg },
     });
-    return NextResponse.json({ error: errMsg }, { status: 400 });
+    return NextResponse.json(
+      { error: errMsg, needsReconnect: true },
+      { status: 400 }
+    );
   }
 
   try {
@@ -143,6 +130,7 @@ export async function POST(
       message: `Successfully published to ${providerId.toUpperCase()}!`,
     });
   } catch (err: any) {
+    const markedReconnect = await handleSocialPublishError(socialAccount.id, err);
     await db.post_runs.update({
       where: scoped(session.user.id, { id }),
       data: {
@@ -150,6 +138,12 @@ export async function POST(
         error_message: err.message || "Failed to publish",
       },
     });
-    return NextResponse.json({ error: err.message || "Publishing failed" }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: err.message || "Publishing failed",
+        ...(markedReconnect ? { needsReconnect: true } : {}),
+      },
+      { status: markedReconnect ? 400 : 500 }
+    );
   }
 }

@@ -1,9 +1,14 @@
 import type { SocialProvider, ConnectedAccount, PostContent, PublishResult } from "./types";
-import { getConfig } from "@/server/config";
+import { last4 } from "@/server/crypto";
 import { logger } from "@/server/logger";
-
-const GRAPH_API_VERSION = "v21.0";
-const GRAPH_BASE = `https://graph.facebook.com/${GRAPH_API_VERSION}`;
+import {
+  GRAPH_BASE,
+  INSTAGRAM_PAGE_SCOPES,
+  buildMetaOAuthDialogUrl,
+  exchangeCodeForLongLivedMetaUserToken,
+  getMetaAppCredentials,
+  inspectMetaTokenExpiry,
+} from "./meta-oauth";
 
 export class InstagramProvider implements SocialProvider {
   id = "instagram" as const;
@@ -14,51 +19,53 @@ export class InstagramProvider implements SocialProvider {
   };
 
   getAuthUrl(state: string, redirectUri: string): string {
-    const appId = process.env.META_APP_ID || "";
-    const scopes = [
-      "instagram_basic",
-      "instagram_content_publish",
-      "pages_show_list",
-      "pages_read_engagement",
-    ].join(",");
-    const params = new URLSearchParams({
-      client_id: appId,
-      redirect_uri: redirectUri,
+    const appId = (process.env.META_APP_ID || "").trim();
+    return buildMetaOAuthDialogUrl({
+      appId,
+      redirectUri,
       state,
-      scope: scopes,
-      response_type: "code",
+      scopes: INSTAGRAM_PAGE_SCOPES,
     });
-    return `https://www.facebook.com/${GRAPH_API_VERSION}/dialog/oauth?${params.toString()}`;
+  }
+
+  async getAuthUrlAsync(state: string, redirectUri: string): Promise<string> {
+    const { appId, configured } = await getMetaAppCredentials();
+    if (!configured) {
+      throw new Error(
+        "Meta App credentials (META_APP_ID and META_APP_SECRET) are not configured on the server."
+      );
+    }
+    return buildMetaOAuthDialogUrl({
+      appId,
+      redirectUri,
+      state,
+      scopes: INSTAGRAM_PAGE_SCOPES,
+    });
   }
 
   async handleCallback(code: string, redirectUri: string): Promise<ConnectedAccount[]> {
-    const appId = (await getConfig("META_APP_ID")) || process.env.META_APP_ID;
-    const appSecret = (await getConfig("META_APP_SECRET")) || process.env.META_APP_SECRET;
-    if (!appId || !appSecret) {
+    const { appId, appSecret, configured } = await getMetaAppCredentials();
+    if (!configured) {
       throw new Error("Meta App ID or App Secret is not configured.");
     }
 
-    // 1. Exchange authorization code for user access token
-    const tokenUrl = `${GRAPH_BASE}/oauth/access_token?` + new URLSearchParams({
-      client_id: appId,
-      client_secret: appSecret,
-      redirect_uri: redirectUri,
+    const longUser = await exchangeCodeForLongLivedMetaUserToken({
       code,
+      redirectUri,
+      appId,
+      appSecret,
     });
 
-    const tokenRes = await fetch(tokenUrl);
-    const tokenData = await tokenRes.json();
-    if (!tokenRes.ok || tokenData.error) {
-      logger.error({ err: tokenData.error }, "Failed to exchange Instagram/Meta code for access token");
-      throw new Error(tokenData.error?.message || "Failed to exchange authorization code with Meta");
-    }
-
-    const userAccessToken = tokenData.access_token;
-
-    // 2. Fetch Facebook Pages and their linked Instagram Business Accounts
-    const pagesUrl = `${GRAPH_BASE}/me/accounts?fields=id,name,access_token,instagram_business_account{id,username,name,profile_picture_url}&access_token=${userAccessToken}`;
+    // Fetch Facebook Pages and their linked Instagram Business Accounts
+    const pagesUrl =
+      `${GRAPH_BASE}/me/accounts?` +
+      new URLSearchParams({
+        fields:
+          "id,name,access_token,instagram_business_account{id,username,name,profile_picture_url}",
+        access_token: longUser.accessToken,
+      });
     const pagesRes = await fetch(pagesUrl);
-    const pagesData = await pagesRes.json();
+    const pagesData = await pagesRes.json().catch(() => ({}));
 
     if (!pagesRes.ok || pagesData.error) {
       throw new Error(pagesData.error?.message || "Failed to retrieve Facebook Pages & Instagram accounts");
@@ -80,11 +87,22 @@ export class InstagramProvider implements SocialProvider {
     for (const page of pages) {
       if (page.instagram_business_account?.id) {
         const ig = page.instagram_business_account;
+        const tokenInfo = await inspectMetaTokenExpiry({
+          inputToken: page.access_token,
+          appId,
+          appSecret,
+        });
+        if (!tokenInfo.isValid) continue;
+
         igAccounts.push({
           externalId: ig.id,
           displayName: ig.username ? `@${ig.username}` : (ig.name || page.name),
           pictureUrl: ig.profile_picture_url,
           accessToken: page.access_token,
+          refreshToken: longUser.accessToken,
+          expiresAt: tokenInfo.expiresAt,
+          expiresInSeconds: tokenInfo.expiresInSeconds,
+          tokenLast4: last4(page.access_token),
           scopes: ["instagram_basic", "instagram_content_publish"],
         });
       }

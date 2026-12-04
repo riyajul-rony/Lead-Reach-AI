@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/server/auth/session";
 import { getSocialProvider } from "@/server/providers/social/registry";
+import { getMetaAppCredentials } from "@/server/providers/social/meta-oauth";
 import { getAppUrl } from "@/server/config";
 import { db } from "@/server/db";
-import { encrypt, decrypt } from "@/server/crypto";
+import { encrypt, decrypt, last4 } from "@/server/crypto";
 import { logger } from "@/server/logger";
 
 interface OAuthStatePayload {
@@ -67,9 +68,20 @@ export async function GET(
     }
 
     try {
+      if (providerId === "facebook" || providerId === "instagram") {
+        const metaCreds = await getMetaAppCredentials();
+        if (!metaCreds.configured) {
+          const setupUrl = new URL("/app/social", req.url);
+          setupUrl.searchParams.set("setup", providerId);
+          return NextResponse.redirect(setupUrl);
+        }
+      }
+
       const provider = getSocialProvider(providerId);
       const oauthState = createOAuthState(session.user.id, providerId);
-      const authUrl = provider.getAuthUrl(oauthState, redirectUri);
+      const authUrl = provider.getAuthUrlAsync
+        ? await provider.getAuthUrlAsync(oauthState, redirectUri)
+        : provider.getAuthUrl(oauthState, redirectUri);
       return NextResponse.redirect(authUrl);
     } catch (err: any) {
       logger.error({ err, providerId }, "Failed to generate social OAuth authorization URL");
@@ -107,9 +119,13 @@ export async function GET(
       for (const acc of accounts) {
         const encryptedToken = encrypt(acc.accessToken);
         const encryptedRefresh = acc.refreshToken ? encrypt(acc.refreshToken) : null;
-        const expiresAt = acc.expiresInSeconds
-          ? new Date(Date.now() + acc.expiresInSeconds * 1000)
-          : null;
+        const tokenLast4 = acc.tokenLast4 || last4(acc.accessToken);
+        const expiresAt =
+          acc.expiresAt !== undefined
+            ? acc.expiresAt
+            : acc.expiresInSeconds
+            ? new Date(Date.now() + acc.expiresInSeconds * 1000)
+            : null;
 
         await db.social_accounts.upsert({
           where: {
@@ -127,15 +143,18 @@ export async function GET(
             picture_url: acc.pictureUrl || null,
             access_token_enc: encryptedToken,
             refresh_token_enc: encryptedRefresh,
+            token_last4: tokenLast4,
             token_expires_at: expiresAt,
             scopes: acc.scopes || ["publish_posts"],
             status: "active",
+            last_error: null,
           },
           update: {
             display_name: acc.displayName,
             picture_url: acc.pictureUrl || null,
             access_token_enc: encryptedToken,
             refresh_token_enc: encryptedRefresh,
+            token_last4: tokenLast4,
             token_expires_at: expiresAt,
             scopes: acc.scopes || ["publish_posts"],
             status: "active",

@@ -6,6 +6,10 @@ import { decrypt } from "@/server/crypto";
 import { getUserApiKey } from "@/server/api-keys/service";
 import { generateSocialPost } from "@/server/ai/social-generator";
 import { getSocialProvider } from "@/server/providers/social/registry";
+import {
+  ensureValidSocialToken,
+  handleSocialPublishError,
+} from "@/server/providers/social/token-service";
 import { logger } from "@/server/logger";
 import { dispatchRunningCampaigns, sendSingleRecipientEmail } from "@/server/email/sending-engine";
 import { dispatchDueFollowups, sendSingleRecipientFollowup } from "@/server/email/sequence-service";
@@ -282,26 +286,18 @@ export function startSocialPublishWorker() {
         });
 
         const provider = getSocialProvider(account.provider);
-        const accountToken = account.access_token_enc ? decrypt(account.access_token_enc) : "";
-        const isDevOrTest =
-          process.env.NODE_ENV === "development" || process.env.NODE_ENV === "test";
-        if (
-          !isDevOrTest &&
-          (!accountToken ||
-            accountToken === "mock_token_dev" ||
-            accountToken === "mock_dev_token" ||
-            accountToken === "mock_access_token" ||
-            /^token_\d+$/.test(accountToken))
-        ) {
-          throw new Error(
-            "Social account is missing a valid access token. Please reconnect your social account."
-          );
-        }
+        const { token: accountToken } = await ensureValidSocialToken(account);
 
-        const result = await provider.publish(accountToken, account.external_id, {
-          caption: fullCaption,
-          imageUrl,
-        });
+        let result;
+        try {
+          result = await provider.publish(accountToken, account.external_id, {
+            caption: fullCaption,
+            imageUrl,
+          });
+        } catch (pubErr) {
+          await handleSocialPublishError(account.id, pubErr);
+          throw pubErr;
+        }
 
         await db.post_runs.update({
           where: { id: postRun.id },
