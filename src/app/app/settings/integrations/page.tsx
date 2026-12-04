@@ -8,6 +8,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { TrackingDomainsCard } from "@/components/settings/tracking-domains-card";
+import { GoogleSheetsConnectionCard } from "@/components/integrations/google-sheets-connection-card";
+import { getGoogleConnectionStatus } from "@/server/integrations/google-sheets";
 
 export const metadata = {
   title: "Integrations — Lead Reach AI",
@@ -18,7 +20,7 @@ export default async function IntegrationsSettingsPage() {
   const user = await requireUser();
   const userId = user.id;
 
-  const [socialAccounts, emailAccounts] = await Promise.all([
+  const [socialAccounts, emailAccounts, googleSheetsStatus] = await Promise.all([
     db.social_accounts.findMany({
       where: { user_id: userId },
       select: { id: true, provider: true, status: true },
@@ -27,6 +29,7 @@ export default async function IntegrationsSettingsPage() {
       where: { user_id: userId },
       select: { id: true, provider: true, status: true },
     }),
+    getGoogleConnectionStatus(userId),
   ]);
 
   const hasMeta = socialAccounts.some((a: any) => a.provider === "facebook" || a.provider === "instagram");
@@ -118,6 +121,9 @@ export default async function IntegrationsSettingsPage() {
             </div>
           </CardContent>
         </Card>
+
+        {/* Google Sheets */}
+        <GoogleSheetsConnectionCard initialStatus={googleSheetsStatus} />
 
         {/* Custom Tracking Domains (CNAME) */}
         <TrackingDomainsCard />

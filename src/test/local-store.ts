@@ -7,6 +7,7 @@ interface StoreSchema {
   sessions: any[];
   api_keys: any[];
   social_accounts: any[];
+  google_connections: any[];
   social_campaigns: any[];
   post_runs: any[];
   email_accounts: any[];
@@ -53,6 +54,7 @@ function getInitialStore(): StoreSchema {
     verification_tokens: [],
     api_keys: [],
     social_accounts: [],
+    google_connections: [],
     social_campaigns: [],
     post_runs: [],
     email_accounts: [],
@@ -191,6 +193,7 @@ export const localDevStore = {
       if (store.verification_tokens && uemail) store.verification_tokens = store.verification_tokens.filter((t) => t.identifier?.toLowerCase() !== uemail);
       if (store.api_keys) store.api_keys = store.api_keys.filter((k) => k.user_id !== uid);
       if (store.social_accounts) store.social_accounts = store.social_accounts.filter((a) => a.user_id !== uid);
+      if (store.google_connections) store.google_connections = store.google_connections.filter((g) => g.user_id !== uid);
       if (store.social_campaigns) store.social_campaigns = store.social_campaigns.filter((c) => c.user_id !== uid);
       if (store.post_runs) store.post_runs = store.post_runs.filter((p) => p.user_id !== uid);
       if (store.email_accounts) store.email_accounts = store.email_accounts.filter((e) => e.user_id !== uid);
@@ -369,6 +372,54 @@ export const localDevStore = {
       (a) => !(a.id === id && (!userId || a.user_id === userId))
     );
     saveStore();
+  },
+
+  // --- Google Connections ---
+  getGoogleConnections: (filter?: (item: any) => boolean) => {
+    const store = loadStore();
+    if (!store.google_connections) store.google_connections = [];
+    return filter ? store.google_connections.filter(filter) : store.google_connections;
+  },
+  findGoogleConnection: (filter: (item: any) => boolean) => {
+    const store = loadStore();
+    if (!store.google_connections) store.google_connections = [];
+    return store.google_connections.find(filter) || null;
+  },
+  saveGoogleConnection: (item: any) => {
+    const store = loadStore();
+    if (!store.google_connections) store.google_connections = [];
+    const idx = store.google_connections.findIndex(
+      (g) =>
+        (item.id && g.id === item.id) ||
+        (g.user_id === item.user_id && g.google_email === item.google_email)
+    );
+    if (idx >= 0) {
+      const merged: Record<string, any> = { ...store.google_connections[idx] };
+      for (const [k, v] of Object.entries(item)) {
+        if (v !== undefined) merged[k] = v;
+      }
+      store.google_connections[idx] = merged;
+    } else {
+      store.google_connections.push({
+        id: item.id || `gconn-${Math.random().toString(36).slice(2, 10)}`,
+        created_at: new Date().toISOString(),
+        scopes: [],
+        status: "active",
+        ...item,
+      });
+    }
+    saveStore();
+    return idx >= 0
+      ? store.google_connections[idx]
+      : store.google_connections[store.google_connections.length - 1];
+  },
+  deleteGoogleConnections: (filter: (item: any) => boolean) => {
+    const store = loadStore();
+    if (!store.google_connections) store.google_connections = [];
+    const before = store.google_connections.length;
+    store.google_connections = store.google_connections.filter((g) => !filter(g));
+    saveStore();
+    return { count: before - store.google_connections.length };
   },
 
   // --- Social Campaigns ---

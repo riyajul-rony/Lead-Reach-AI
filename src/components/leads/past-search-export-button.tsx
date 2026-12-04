@@ -24,6 +24,7 @@ export function PastSearchExportButton({
   const [exportingSheets, setExportingSheets] = useState(false);
   const [sheetUrl, setSheetUrl] = useState<string | null>(null);
   const [sheetMsg, setSheetMsg] = useState<string | null>(null);
+  const [needsConnect, setNeedsConnect] = useState(false);
 
   const handleDownload = () => {
     if (!leads || leads.length === 0) return;
@@ -44,7 +45,18 @@ export function PastSearchExportButton({
     if (!leads || leads.length === 0) return;
     setExportingSheets(true);
     setSheetMsg(null);
+    setNeedsConnect(false);
     try {
+      const statusRes = await fetch("/api/v1/auth/google/status");
+      const statusJson = await statusRes.json().catch(() => null);
+      const st = statusJson?.data;
+      if (st && !st.sheetsReady) {
+        setNeedsConnect(true);
+        throw new Error(
+          st.reason || "Google Sheets (drive.file) permission is missing. Please connect Google Sheets."
+        );
+      }
+
       const rows = leads.map(formatLeadRowForExport);
       const res = await fetch("/api/v1/leads/export/google-sheets", {
         method: "POST",
@@ -58,6 +70,9 @@ export function PastSearchExportButton({
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
+        if (data?.sheetsReady === false || data?.connected === false) {
+          setNeedsConnect(true);
+        }
         throw new Error(data.message || data.error || "Google Sheets export failed");
       }
       if (data.spreadsheetUrl) {
@@ -66,7 +81,6 @@ export function PastSearchExportButton({
       }
     } catch (err: any) {
       setSheetMsg(err.message || "Google Sheets export failed");
-      setTimeout(() => setSheetMsg(null), 5000);
     } finally {
       setExportingSheets(false);
     }
@@ -94,6 +108,14 @@ export function PastSearchExportButton({
       >
         {exportingSheets ? "Exporting..." : "Google Sheets"}
       </Button>
+      {needsConnect && (
+        <a
+          href="/api/v1/auth/google/start?state=sheets_export"
+          className="text-xs font-medium text-brand hover:underline inline-flex items-center gap-1"
+        >
+          <ExternalLink size={12} /> Connect Google Sheets
+        </a>
+      )}
       {sheetUrl && (
         <a
           href={sheetUrl}

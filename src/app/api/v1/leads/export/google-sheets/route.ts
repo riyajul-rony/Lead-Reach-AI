@@ -30,13 +30,22 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "No leads provided to export" }, { status: 422 });
   }
 
-  // Check Google OAuth token
-  const { accessToken, email } = await getValidGoogleAccessToken(session.user.id);
-  if (!accessToken) {
+  // Check Google OAuth token & Sheets scope consistently with /api/v1/auth/google/status
+  const { accessToken, email, hasSheetsScope, needsReconnect, reason } = await getValidGoogleAccessToken(
+    session.user.id
+  );
+  if (!accessToken || hasSheetsScope === false) {
     return NextResponse.json({
       ok: false,
-      connected: false,
-      message: "Please sign in with Google to export directly to Google Sheets.",
+      connected: Boolean(accessToken),
+      sheetsReady: false,
+      hasSheetsScope: Boolean(hasSheetsScope),
+      needsReconnect: Boolean(needsReconnect),
+      message:
+        reason ||
+        (hasSheetsScope === false
+          ? "Google Sheets (drive.file) permission is missing. Please click Connect Google Sheets."
+          : "Please connect Google Sheets to export leads."),
     });
   }
 

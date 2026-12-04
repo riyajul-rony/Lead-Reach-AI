@@ -12,11 +12,48 @@ function encKey(): string | undefined {
   return process.env.NODE_ENV !== "production" ? DEV_KEY_B64 : undefined;
 }
 
+export const GOOGLE_SHEETS_SCOPES = [
+  "openid",
+  "https://www.googleapis.com/auth/userinfo.email",
+  "https://www.googleapis.com/auth/userinfo.profile",
+  "https://www.googleapis.com/auth/drive.file",
+] as const;
+
+export function hasGrantedSheetsScope(scopes: string[] | undefined | null): boolean {
+  if (!Array.isArray(scopes)) return false;
+  return scopes.some(
+    (s) =>
+      s.includes("drive.file") ||
+      s.includes("spreadsheets") ||
+      s.includes("drive.readonly") ||
+      s === "https://www.googleapis.com/auth/drive"
+  );
+}
+
+export function getGooglePickerConfig() {
+  const apiKey = (process.env.NEXT_PUBLIC_GOOGLE_PICKER_API_KEY || "").trim();
+  const projectNumber = (
+    process.env.NEXT_PUBLIC_GOOGLE_CLOUD_PROJECT_NUMBER ||
+    process.env.GOOGLE_CLOUD_PROJECT_NUMBER ||
+    ""
+  ).trim();
+  return {
+    configured: Boolean(apiKey && projectNumber),
+    apiKey: apiKey || null,
+    projectNumber: projectNumber || null,
+  };
+}
+
 export type GoogleConnectionInfo = {
   connected: boolean;
+  sheetsReady: boolean;
   email?: string;
-  hasSheetsScope?: boolean;
+  hasSheetsScope: boolean;
+  needsReconnect: boolean;
+  reason?: string;
+  purposeNote: string;
   clientConfigured: boolean;
+  pickerConfigured: boolean;
 };
 
 export async function getGoogleClientCredentials() {
@@ -42,13 +79,7 @@ export async function getGoogleAuthUrl(state?: string): Promise<{ url?: string; 
     };
   }
 
-  const scopes = [
-    "openid",
-    "https://www.googleapis.com/auth/userinfo.email",
-    "https://www.googleapis.com/auth/userinfo.profile",
-    "https://www.googleapis.com/auth/spreadsheets",
-    "https://www.googleapis.com/auth/drive.file",
-  ].join(" ");
+  const scopes = GOOGLE_SHEETS_SCOPES.join(" ");
 
   const params = new URLSearchParams({
     client_id: creds.clientId,
@@ -115,9 +146,10 @@ export async function saveGoogleConnection(
   }
 ) {
   const expiresAt = new Date(Date.now() + data.expiresIn * 1000);
-  const scopesList = data.scope.split(" ").filter(Boolean);
+  const scopesList = data.scope.split(/\s+/).filter(Boolean);
 
-  // Persist strictly per-user in google_connections DB table (no shared cookie fallback)
+  // Persist strictly per-user in google_connections DB table (no shared cookie fallback).
+  // Preserve existing granted scopes if a token refresh response omits `scope`.
   await db.google_connections.upsert({
     where: { user_id_google_email: { user_id: userId, google_email: data.email } },
     create: {
@@ -133,28 +165,84 @@ export async function saveGoogleConnection(
       access_token_enc: encrypt(data.accessToken, encKey()),
       refresh_token_enc: data.refreshToken ? encrypt(data.refreshToken, encKey()) : undefined,
       expires_at: expiresAt,
-      scopes: scopesList,
+      scopes: scopesList.length > 0 ? scopesList : undefined,
       status: "active",
     },
   });
 }
 
+const SHEETS_PURPOSE_NOTE =
+  "Google sign-in is used only for Google Sheets import & export — never for email mailboxes.";
+
 export async function getGoogleConnectionStatus(userId: string): Promise<GoogleConnectionInfo> {
   const creds = await getGoogleClientCredentials();
+  const picker = getGooglePickerConfig();
 
   // Try DB
   try {
     const row = await db.google_connections.findFirst({
-      where: { user_id: userId, status: "active" },
+      where: { user_id: userId },
       orderBy: { created_at: "desc" },
     });
     if (row) {
-      const hasSheets = row.scopes.some((s: string) => s.includes("spreadsheets") || s.includes("drive"));
+      const hasSheets = hasGrantedSheetsScope(row.scopes);
+      if (row.status === "needs_reconnect") {
+        return {
+          connected: false,
+          sheetsReady: false,
+          email: row.google_email,
+          hasSheetsScope: hasSheets,
+          needsReconnect: true,
+          reason: "Google Sheets authorization expired or was revoked. Reconnect to grant drive.file access.",
+          purposeNote: SHEETS_PURPOSE_NOTE,
+          clientConfigured: creds.configured,
+          pickerConfigured: picker.configured,
+        };
+      }
+
+      const expiredWithoutRefresh = Boolean(
+        row.expires_at &&
+          new Date(row.expires_at).getTime() <= Date.now() &&
+          !row.refresh_token_enc
+      );
+      if (expiredWithoutRefresh) {
+        return {
+          connected: false,
+          sheetsReady: false,
+          email: row.google_email,
+          hasSheetsScope: hasSheets,
+          needsReconnect: true,
+          reason: "Google Sheets session expired without a refresh token. Reconnect Google Sheets.",
+          purposeNote: SHEETS_PURPOSE_NOTE,
+          clientConfigured: creds.configured,
+          pickerConfigured: picker.configured,
+        };
+      }
+
+      if (!hasSheets) {
+        return {
+          connected: true,
+          sheetsReady: false,
+          email: row.google_email,
+          hasSheetsScope: false,
+          needsReconnect: false,
+          reason:
+            "Google account is signed in, but Google Sheets (drive.file) permission has not been granted yet.",
+          purposeNote: SHEETS_PURPOSE_NOTE,
+          clientConfigured: creds.configured,
+          pickerConfigured: picker.configured,
+        };
+      }
+
       return {
         connected: true,
+        sheetsReady: true,
         email: row.google_email,
-        hasSheetsScope: hasSheets,
+        hasSheetsScope: true,
+        needsReconnect: false,
+        purposeNote: SHEETS_PURPOSE_NOTE,
         clientConfigured: creds.configured,
+        pickerConfigured: picker.configured,
       };
     }
   } catch {
@@ -163,11 +251,27 @@ export async function getGoogleConnectionStatus(userId: string): Promise<GoogleC
 
   return {
     connected: false,
+    sheetsReady: false,
+    hasSheetsScope: false,
+    needsReconnect: false,
+    reason: "Google Sheets is not connected yet.",
+    purposeNote: SHEETS_PURPOSE_NOTE,
     clientConfigured: creds.configured,
+    pickerConfigured: picker.configured,
   };
 }
 
-export async function getValidGoogleAccessToken(userId: string): Promise<{ accessToken?: string; email?: string }> {
+export const getGoogleSheetsConnectionState = getGoogleConnectionStatus;
+
+export async function getValidGoogleAccessToken(userId: string): Promise<{
+  accessToken?: string;
+  email?: string;
+  hasSheetsScope?: boolean;
+  needsReconnect?: boolean;
+  reason?: string;
+}> {
+  let rowId: string | undefined;
+  let existingScopes: string[] = [];
   let accessToken: string | undefined;
   let refreshToken: string | undefined;
   let expiresAt: Date | undefined;
@@ -176,24 +280,67 @@ export async function getValidGoogleAccessToken(userId: string): Promise<{ acces
   // Try DB
   try {
     const row = await db.google_connections.findFirst({
-      where: { user_id: userId, status: "active" },
+      where: { user_id: userId },
       orderBy: { created_at: "desc" },
     });
-    if (row && row.access_token_enc) {
+    if (!row) {
+      return {
+        hasSheetsScope: false,
+        needsReconnect: false,
+        reason: "Google Sheets is not connected.",
+      };
+    }
+    rowId = row.id;
+    existingScopes = Array.isArray(row.scopes) ? row.scopes : [];
+    email = row.google_email;
+    const hasSheets = hasGrantedSheetsScope(existingScopes);
+
+    if (row.status === "needs_reconnect") {
+      return {
+        email,
+        hasSheetsScope: hasSheets,
+        needsReconnect: true,
+        reason: "Google Sheets authorization expired or was revoked. Please reconnect Google Sheets.",
+      };
+    }
+
+    if (row.access_token_enc) {
       accessToken = decrypt(row.access_token_enc, encKey());
       refreshToken = row.refresh_token_enc ? decrypt(row.refresh_token_enc, encKey()) : undefined;
-      expiresAt = row.expires_at || undefined;
-      email = row.google_email;
+      expiresAt = row.expires_at ? new Date(row.expires_at) : undefined;
     }
   } catch {
     // DB error
   }
 
-  if (!accessToken) return {};
+  if (!accessToken) {
+    return {
+      email,
+      hasSheetsScope: hasGrantedSheetsScope(existingScopes),
+      needsReconnect: false,
+      reason: "Google Sheets is not connected.",
+    };
+  }
+
+  const hasSheetsScope = hasGrantedSheetsScope(existingScopes);
 
   // Check if token expired and refresh if possible
   const isExpired = expiresAt && expiresAt.getTime() - Date.now() < 60_000;
-  if (isExpired && refreshToken) {
+  if (isExpired) {
+    if (!refreshToken) {
+      if (rowId) {
+        await db.google_connections
+          .update({ where: { id: rowId }, data: { status: "needs_reconnect" } })
+          .catch(() => {});
+      }
+      return {
+        email,
+        hasSheetsScope,
+        needsReconnect: true,
+        reason: "Google access token expired and no refresh token is available. Please reconnect.",
+      };
+    }
+
     try {
       const creds = await getGoogleClientCredentials();
       const refRes = await fetch("https://oauth2.googleapis.com/token", {
@@ -206,17 +353,37 @@ export async function getValidGoogleAccessToken(userId: string): Promise<{ acces
           grant_type: "refresh_token",
         }),
       });
-      const data = await refRes.json();
+      const data = await refRes.json().catch(() => ({}));
       if (refRes.ok && data.access_token) {
         accessToken = data.access_token;
         if (email) {
+          const preservedScope =
+            typeof data.scope === "string" && data.scope.trim().length > 0
+              ? data.scope.trim()
+              : existingScopes.join(" ");
           await saveGoogleConnection(userId, {
             accessToken: data.access_token,
-            refreshToken,
+            refreshToken: typeof data.refresh_token === "string" && data.refresh_token ? data.refresh_token : refreshToken,
             expiresIn: data.expires_in || 3600,
-            scope: data.scope || "",
+            scope: preservedScope,
             email,
           });
+        }
+      } else {
+        const isRevoked =
+          data.error === "invalid_grant" || refRes.status === 400 || refRes.status === 401;
+        if (isRevoked && rowId) {
+          await db.google_connections
+            .update({ where: { id: rowId }, data: { status: "needs_reconnect" } })
+            .catch(() => {});
+          return {
+            email,
+            hasSheetsScope,
+            needsReconnect: true,
+            reason:
+              data.error_description ||
+              "Google Sheets authorization expired or was revoked (invalid_grant). Please reconnect.",
+          };
         }
       }
     } catch (err) {
@@ -224,7 +391,7 @@ export async function getValidGoogleAccessToken(userId: string): Promise<{ acces
     }
   }
 
-  return { accessToken, email };
+  return { accessToken, email, hasSheetsScope, needsReconnect: false };
 }
 
 export async function disconnectGoogle(userId: string) {
@@ -356,42 +523,6 @@ export async function createAndPopulateGoogleSheet({
   }
 
   return { spreadsheetId, spreadsheetUrl };
-}
-
-export interface GoogleDriveSheetItem {
-  id: string;
-  name: string;
-  modifiedTime?: string;
-  webViewLink?: string;
-}
-
-/**
- * Lists the user's available Google Sheets from Google Drive.
- */
-export async function listGoogleDriveSheets(accessToken: string): Promise<GoogleDriveSheetItem[]> {
-  const query = encodeURIComponent("mimeType='application/vnd.google-apps.spreadsheet' and trashed=false");
-  const res = await fetch(
-    `https://www.googleapis.com/drive/v3/files?q=${query}&orderBy=modifiedTime%20desc&pageSize=30&fields=files(id,name,modifiedTime,webViewLink)`,
-    {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    }
-  );
-
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    logger.warn({ err }, "Failed to list Google Sheets from Drive");
-    throw new Error(err.error?.message || "Failed to fetch Google Spreadsheets from your account.");
-  }
-
-  const data = await res.json();
-  return (data.files || []).map((f: any) => ({
-    id: f.id,
-    name: f.name,
-    modifiedTime: f.modifiedTime,
-    webViewLink: f.webViewLink,
-  }));
 }
 
 /**
