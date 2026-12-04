@@ -1,5 +1,6 @@
 import nodemailer from "nodemailer";
 import { effectiveDailyLimit, normalizeMailboxPlanType } from "@/lib/mailbox-daily-limit";
+import { MAILBOX_TEST_TIMEOUT_MS, redactCredentialSecrets } from "@/lib/mailbox-test";
 import { db } from "@/server/db";
 import { encrypt, decrypt } from "@/server/crypto";
 import { logger } from "@/server/logger";
@@ -549,8 +550,8 @@ export async function incrementWarmupDayForActiveAccounts(now: Date = new Date()
   };
 }
 
-function formatSmtpError(err: any, host: string = ""): string {
-  const msg = err?.message || String(err);
+function formatSmtpError(err: any, host: string = "", secret?: string): string {
+  const msg = redactCredentialSecrets(err?.message || String(err), [secret]);
   const code = err?.code || "";
   const responseCode = err?.responseCode || 0;
   const h = (host || "").toLowerCase();
@@ -580,14 +581,19 @@ function formatSmtpError(err: any, host: string = ""): string {
   if (code === "ENOTFOUND") {
     return `SMTP server address "${host || "host"}" could not be resolved. Please verify the host.`;
   }
-  if (code === "ETIMEDOUT" || code === "ECONNREFUSED" || code === "ESOCKETTIMEDOUT") {
+  if (
+    code === "ETIMEDOUT" ||
+    code === "ECONNREFUSED" ||
+    code === "ESOCKETTIMEDOUT" ||
+    lowerMsg.includes("timeout")
+  ) {
     return "SMTP connection timed out or was refused. Check port (465 for SSL, 587 for TLS) and security settings.";
   }
   return msg;
 }
 
-function formatImapError(err: any, host: string = ""): string {
-  const msg = err?.message || String(err);
+function formatImapError(err: any, host: string = "", secret?: string): string {
+  const msg = redactCredentialSecrets(err?.message || String(err), [secret]);
   const code = err?.code || "";
   const h = (host || "").toLowerCase();
   const lowerMsg = msg.toLowerCase();
@@ -628,7 +634,7 @@ function formatImapError(err: any, host: string = ""): string {
   if (code === "ENOTFOUND") {
     return `IMAP server address "${host || "host"}" could not be resolved. Please verify the host.`;
   }
-  if (code === "ETIMEDOUT" || code === "ECONNREFUSED") {
+  if (code === "ETIMEDOUT" || code === "ECONNREFUSED" || lowerMsg.includes("timeout")) {
     return "IMAP connection timed out. Verify port (usually 993 for SSL) and firewall settings.";
   }
   return msg;
@@ -667,14 +673,18 @@ export async function testSmtpConnection(
   });
 
   try {
-    await transporter.verify();
+    await runWithTimeout(
+      transporter.verify(),
+      MAILBOX_TEST_TIMEOUT_MS,
+      "SMTP connection test timeout"
+    );
     transporter.close();
     return { ok: true, message: "SMTP connection & authentication successful!" };
   } catch (err: any) {
     try {
       transporter.close();
     } catch {}
-    const friendlyError = formatSmtpError(err, config.host);
+    const friendlyError = formatSmtpError(err, config.host, config.password);
     logger.warn({ host: config.host, port: config.port, err: friendlyError }, "SMTP verify failed");
     return { ok: false, error: friendlyError };
   }
@@ -731,7 +741,7 @@ export async function testImapConnection(
     if (/timeout/i.test(errDetails.message) || errDetails.code === "ETIMEDOUT") {
       timedOutOrSocketErrored = true;
     }
-    const friendlyError = formatImapError(err, config.host);
+    const friendlyError = formatImapError(err, config.host, config.password);
     logger.warn(
       { host: config.host, port: config.port, code: errDetails.code, err: friendlyError },
       "IMAP verify failed"

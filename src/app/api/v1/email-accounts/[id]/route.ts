@@ -10,6 +10,11 @@ import {
   testSmtpConnection,
   testImapConnection,
 } from "@/server/email/account-service";
+import {
+  MAILBOX_TEST_TIMEOUT_MS,
+  redactCredentialSecrets,
+  runCheckWithTimeout,
+} from "@/lib/mailbox-test";
 import { getAccountAdaptiveLimitSummary } from "@/server/email/adaptive-limit-service";
 import { getUtcDayStart } from "@/server/email/daily-capacity";
 import { db } from "@/server/db";
@@ -237,21 +242,42 @@ export async function POST(
     });
   }
 
-  const smtpResult = await testSmtpConnection({
-    host: acc.smtp_host || "",
-    port: acc.smtp_port || 587,
-    security: (acc.smtp_security as any) || "tls",
-    username: acc.smtp_username || "",
-    password: acc.smtp_password,
-  });
+  const [smtpRaw, imapRaw] = await Promise.all([
+    runCheckWithTimeout(
+      () =>
+        testSmtpConnection({
+          host: acc.smtp_host || "",
+          port: acc.smtp_port || 587,
+          security: (acc.smtp_security as any) || "tls",
+          username: acc.smtp_username || "",
+          password: acc.smtp_password,
+        }),
+      "SMTP login check",
+      MAILBOX_TEST_TIMEOUT_MS
+    ),
+    runCheckWithTimeout(
+      () =>
+        testImapConnection({
+          host: acc.imap_host || "",
+          port: acc.imap_port || 993,
+          security: (acc.imap_security as any) || "ssl",
+          username: acc.imap_username || acc.smtp_username || "",
+          password: acc.imap_password || acc.smtp_password,
+        }),
+      "IMAP reply-detection check",
+      MAILBOX_TEST_TIMEOUT_MS
+    ),
+  ]);
 
-  const imapResult = await testImapConnection({
-    host: acc.imap_host || "",
-    port: acc.imap_port || 993,
-    security: (acc.imap_security as any) || "ssl",
-    username: acc.imap_username || acc.smtp_username || "",
-    password: acc.imap_password || acc.smtp_password,
-  });
+  const secretsToRedact = [acc.smtp_password, acc.imap_password];
+  const smtpResult = {
+    ...smtpRaw,
+    error: smtpRaw.error ? redactCredentialSecrets(smtpRaw.error, secretsToRedact) : undefined,
+  };
+  const imapResult = {
+    ...imapRaw,
+    error: imapRaw.error ? redactCredentialSecrets(imapRaw.error, secretsToRedact) : undefined,
+  };
 
   const updatedAccount = await recordEmailAccountImapCheck(session.user.id, id, {
     ok: imapResult.ok,

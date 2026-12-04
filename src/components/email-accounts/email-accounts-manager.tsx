@@ -42,6 +42,13 @@ import {
   stripAppPasswordSpaces,
 } from "@/components/warmup/gmail-app-password-guide";
 import { effectiveDailyLimit, explainEffectiveDailyLimit } from "@/lib/mailbox-daily-limit";
+import {
+  buildMailboxTestBannerFromResponse,
+  buildMailboxTestLoadingState,
+  MAILBOX_TEST_TIMEOUT_MS,
+  type MailboxTestBannerState,
+} from "@/lib/mailbox-test";
+import { MailboxTestFeedback } from "@/components/email-accounts/mailbox-test-feedback";
 
 export interface EmailAccount {
   id: string;
@@ -249,7 +256,7 @@ export function EmailAccountsManager({
   const [recheckingId, setRecheckingId] = useState<string | null>(null);
   const [tierUpdatingId, setTierUpdatingId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<
-    Record<string, { ok: boolean; message: string }>
+    Record<string, MailboxTestBannerState>
   >({});
 
   // Deletion confirmation state
@@ -328,30 +335,46 @@ export function EmailAccountsManager({
     }
   };
 
-  /* ──── Test existing account ──── */
+  /* ──── Test existing account (SMTP login + IMAP reply-detection, no email sent) ──── */
   const handleTestExisting = async (accountId: string) => {
+    const account = accounts.find((acc) => acc.id === accountId);
     setTestingId(accountId);
+    setTestResults((prev) => ({
+      ...prev,
+      [accountId]: buildMailboxTestLoadingState(),
+    }));
+
+    const controller = new AbortController();
+    const timeoutHandle = setTimeout(() => controller.abort(), MAILBOX_TEST_TIMEOUT_MS);
+
     try {
       const res = await fetch(`/api/v1/email-accounts/${accountId}`, {
         method: "POST",
+        signal: controller.signal,
       });
-      const json = await res.json();
-      if (json.data) {
-        const ok = Boolean(json.data.allOk);
-        const rawErr = json.data.smtp?.error || json.data.imap?.error || "Connection Failed";
-        const account = accounts.find((acc) => acc.id === accountId);
-        const msg = ok
-          ? "Connection Active & Verified"
-          : formatFriendlyError(rawErr, account?.smtp_host || account?.from_email || "");
-        setTestResults((prev) => ({ ...prev, [accountId]: { ok, message: msg } }));
+      const json = await res.json().catch(() => null);
+      const banner = buildMailboxTestBannerFromResponse({
+        okResponse: res.ok,
+        json,
+        smtpHost: account?.smtp_host || account?.from_email,
+        imapHost: account?.imap_host || account?.smtp_host || account?.from_email,
+      });
+      setTestResults((prev) => ({ ...prev, [accountId]: banner }));
+      if (res.ok && json?.data) {
         await fetchAccounts();
       }
     } catch (err: any) {
+      const isTimeout = err?.name === "AbortError";
       setTestResults((prev) => ({
         ...prev,
-        [accountId]: { ok: false, message: err.message || "Network test failed" },
+        [accountId]: buildMailboxTestBannerFromResponse({
+          okResponse: false,
+          timedOut: isTimeout,
+          networkError: isTimeout ? null : err?.message || "Network test failed",
+        }),
       }));
     } finally {
+      clearTimeout(timeoutHandle);
       setTestingId(null);
     }
   };
@@ -378,8 +401,9 @@ export function EmailAccountsManager({
       setTestResults((prev) => ({
         ...prev,
         [accountId]: {
+          status: "done",
           ok: !warning,
-          message: warning
+          summary: warning
             ? `Profile refreshed (${adaptive?.ageTierLabel || "< 30 days"} fallback). ${warning}`
             : `Profile verified: ${adaptive?.ageTierLabel || "verified"}, ${adaptive?.effectiveDailyLimit ?? "--"}/day limit`,
         },
@@ -388,8 +412,9 @@ export function EmailAccountsManager({
       setTestResults((prev) => ({
         ...prev,
         [accountId]: {
+          status: "done",
           ok: false,
-          message: err?.message || "Failed to re-check account profile",
+          summary: err?.message || "Failed to re-check account profile",
         },
       }));
     } finally {
@@ -418,8 +443,9 @@ export function EmailAccountsManager({
       setTestResults((prev) => ({
         ...prev,
         [accountId]: {
+          status: "done",
           ok: false,
-          message: err?.message || "Failed to update Workspace tier",
+          summary: err?.message || "Failed to update Workspace tier",
         },
       }));
     } finally {
@@ -517,12 +543,16 @@ export function EmailAccountsManager({
       await fetchAccounts();
       setTestResults((prev) => ({
         ...prev,
-        [accountId]: { ok: true, message: "Inbox manually resumed cleanly." },
+        [accountId]: { status: "done", ok: true, summary: "Inbox manually resumed cleanly." },
       }));
     } catch (err: any) {
       setTestResults((prev) => ({
         ...prev,
-        [accountId]: { ok: false, message: err?.message || "Failed to resume account" },
+        [accountId]: {
+          status: "done",
+          ok: false,
+          summary: err?.message || "Failed to resume account",
+        },
       }));
     } finally {
       setTestingId(null);
@@ -1309,13 +1339,13 @@ export function EmailAccountsManager({
                           onClick={() => handleTestExisting(account.id)}
                           disabled={testingId === account.id}
                           className="btn btn-secondary text-[11px] px-2 py-1.5 cursor-pointer flex items-center gap-1"
-                          title="Test live connection"
+                          title="Run SMTP login and IMAP reply-detection check"
                         >
                           <RefreshCw
                             size={11}
                             className={testingId === account.id ? "animate-spin" : ""}
                           />
-                          Test
+                          {testingId === account.id ? "Testing..." : "Test"}
                         </button>
                         <button
                           onClick={() => handleRecheckProfile(account.id)}
@@ -1399,18 +1429,7 @@ export function EmailAccountsManager({
                 )}
 
                 {/* Test Result Banner */}
-                {testResult && (
-                  <div
-                    className={`mt-2 p-2.5 rounded-lg text-xs flex items-center gap-2 ${
-                      testResult.ok
-                        ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20"
-                        : "bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20"
-                    }`}
-                  >
-                    {testResult.ok ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}
-                    <span>{testResult.message}</span>
-                  </div>
-                )}
+                {testResult && <MailboxTestFeedback state={testResult} />}
 
                 {/* Reply Detection Notice */}
                 {!isOAuth && !replyCap.capable && (
