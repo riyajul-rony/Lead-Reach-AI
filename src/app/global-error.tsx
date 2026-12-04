@@ -2,6 +2,7 @@
 
 import { useEffect, useTransition } from "react";
 import { executeBoundaryRetry, extractErrorDigest } from "@/lib/error-recovery";
+import { THEME_PRE_PAINT_SCRIPT } from "@/lib/theme";
 
 export default function GlobalDocumentError({
   error,
@@ -28,7 +29,14 @@ export default function GlobalDocumentError({
   };
 
   return (
-    <html lang="en">
+    <html lang="en" data-theme="dark" suppressHydrationWarning>
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: THEME_PRE_PAINT_SCRIPT,
+          }}
+        />
+      </head>
       <body
         style={{
           margin: 0,
