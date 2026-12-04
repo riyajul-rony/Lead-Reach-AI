@@ -127,6 +127,50 @@ const SPAM_TRIGGER_WORDS = [
   "you have been selected",
 ];
 
+export const ALLOWED_CAPS_ACRONYMS = new Set([
+  "AI", "API", "ASAP", "B2B", "B2C", "CEO", "CFO", "CMO", "COO", "CRM",
+  "CST", "CSV", "CTO", "DKIM", "DMARC", "DNS", "EDT", "ERP", "EST", "EU",
+  "EUR", "FAQ", "GBP", "GDPR", "GMT", "HR", "HTML", "HTTP", "HTTPS", "HVAC",
+  "IMAP", "INC", "IT", "JSON", "KPI", "LLC", "ML", "PDF", "PDT", "PECR",
+  "PST", "RFC", "ROI", "SAAS", "SEM", "SEO", "SLA", "SMTP", "SOP", "SPF",
+  "UK", "URL", "USA", "USD", "UTC", "VP",
+]);
+
+/**
+ * Strips merge tags, URLs, emails, HTML tags, underscored/digit campaign markers
+ * (e.g. TEST_LIVE_SEND_DEC2), and allowlisted short acronyms so uppercase/caps
+ * heuristics evaluate ONLY real human prose.
+ */
+export function stripNonProseForCapsCheck(
+  text: string,
+  options?: { stripAllowedAcronyms?: boolean }
+): string {
+  if (!text) return "";
+  let cleaned = text
+    // 1. Merge variables ({{first_name}}, {{unsubscribe_url}})
+    .replace(/\{\{[^{}]*\}\}/g, " ")
+    // 2. Full URLs and opt-out paths
+    .replace(/https?:\/\/[^\s<>"')]+/gi, " ")
+    .replace(/www\.[^\s<>"')]+/gi, " ")
+    .replace(/\/u\/[^\s<>"')]+/gi, " ")
+    // 3. Email addresses
+    .replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, " ")
+    // 4. HTML tags
+    .replace(/<[^>]+>/g, " ")
+    // 5. Underscored / campaign-name marker tokens (e.g. TEST_LIVE_SEND_DEC2, [CAMP_Q4])
+    .replace(/\[?[A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)+\]?/g, " ")
+    // 6. Alphanumeric codes mixing uppercase + digits (e.g. Q4, B2B, DEC2, V2)
+    .replace(/\b(?=[A-Za-z0-9-]*\d)(?=[A-Za-z0-9-]*[A-Z])[A-Z0-9-]+\b/g, " ");
+
+  if (options?.stripAllowedAcronyms !== false) {
+    cleaned = cleaned.replace(/\b[A-Z]{2,6}\b/g, (word) =>
+      ALLOWED_CAPS_ACRONYMS.has(word) ? " " : word
+    );
+  }
+
+  return cleaned.replace(/\s+/g, " ").trim();
+}
+
 export function analyzeSpamRisk(subject: string, body: string): SpamCheckResult {
   const flags: SpamCheckResult["flags"] = [];
   const suggestions: string[] = [];
@@ -152,8 +196,9 @@ export function analyzeSpamRisk(subject: string, body: string): SpamCheckResult 
     score += 1;
   }
 
-  // 2. Check for All-Caps Subject or Excessive Uppercase
-  const subjectLetters = cleanSubject.replace(/[^a-zA-Z]/g, "");
+  // 2. Check for All-Caps Subject or Excessive Uppercase on real prose only
+  const proseSubject = stripNonProseForCapsCheck(cleanSubject);
+  const subjectLetters = proseSubject.replace(/[^a-zA-Z]/g, "");
   if (subjectLetters.length >= 6) {
     const uppercaseLetters = subjectLetters.replace(/[^A-Z]/g, "").length;
     const uppercaseRatio = uppercaseLetters / subjectLetters.length;
@@ -168,7 +213,9 @@ export function analyzeSpamRisk(subject: string, body: string): SpamCheckResult 
   }
 
   // 3. Check for Multiple Exclamation Marks or Question Marks
-  if (/!{2,}|\?{2,}/.test(cleanSubject) || /!{3,}/.test(cleanBody)) {
+  const proseSubjectExcl = stripNonProseForCapsCheck(cleanSubject);
+  const proseBodyExcl = stripNonProseForCapsCheck(cleanBody);
+  if (/!{2,}|\?{2,}/.test(proseSubjectExcl) || /!{3,}/.test(proseBodyExcl)) {
     flags.push({
       type: "formatting",
       message: "Multiple exclamation marks (!!) or question marks (??) detected.",

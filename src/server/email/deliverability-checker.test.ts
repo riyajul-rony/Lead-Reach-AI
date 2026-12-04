@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   analyzeDeliverability,
   MISSING_ADDRESS_OR_OPTOUT_WARNING_MESSAGE,
+  MISSING_POSTAL_ADDRESS_INFO_MESSAGE,
   type DeliverabilityCheckInput,
 } from "./deliverability-checker";
 
@@ -141,5 +142,88 @@ describe("Task 10 — Pre-send Deliverability Checker", () => {
     });
 
     expect(res.warnings.some((w) => w.code === "from_name_signature_mismatch")).toBe(true);
+  });
+
+  it("Prompt 21 (B-11d): recognises {{unsubscribe_url}} and opt-out wording+link without false warning, downgrading missing postal address to info only", () => {
+    const withUnsubVar = analyzeDeliverability({
+      ...cleanInput,
+      businessAddress: "",
+      rawBodyTemplate:
+        "Hi Jordan,\n\nSaw your recent expansion and wanted to connect.\n\nBest,\nAlex\n\n{{unsubscribe_url}}",
+      body: "Hi Jordan,\n\nSaw your recent expansion and wanted to connect.\n\nBest,\nAlex\n\nhttps://app.acme.io/u/tok123",
+    });
+
+    expect(withUnsubVar.status).toBe("pass");
+    expect(withUnsubVar.warnings).toHaveLength(0);
+    expect(withUnsubVar.infos).toHaveLength(1);
+    expect(withUnsubVar.infos[0].severity).toBe("info");
+    expect(withUnsubVar.infos[0].message).toBe(MISSING_POSTAL_ADDRESS_INFO_MESSAGE);
+
+    // Direct literal {{unsubscribe_url}} (even before URL substitution) also passes without warning or error
+    const literalVar = analyzeDeliverability({
+      ...cleanInput,
+      businessAddress: "",
+      body: "Hi Jordan,\n\nQuick note.\n\nBest,\nAlex\n\nUnsubscribe: {{unsubscribe_url}}",
+      rawBodyTemplate: "Hi Jordan,\n\nQuick note.\n\nBest,\nAlex\n\nUnsubscribe: {{unsubscribe_url}}",
+    });
+    expect(literalVar.status).toBe("pass");
+    expect(literalVar.errors).toHaveLength(0);
+    expect(literalVar.warnings).toHaveLength(0);
+    expect(literalVar.infos).toHaveLength(1);
+
+    // Normal opt-out wording with a link (no postal address) -> status pass + info note only
+    const optOutWithLink = analyzeDeliverability({
+      ...cleanInput,
+      businessAddress: "",
+      body: "Hi Jordan,\n\nQuick note.\n\nBest,\nAlex\n\nTo opt out anytime visit https://acme.io/preferences",
+      senderAccounts: [{ ...cleanInput.senderAccounts![0] }],
+    });
+    expect(
+      optOutWithLink.warnings.some((w) => w.code === "missing_address_or_optout")
+    ).toBe(false);
+    expect(optOutWithLink.infos.some((i) => i.code === "missing_postal_address_info")).toBe(
+      true
+    );
+
+    // When opt-out itself is missing -> warn remains active (and body is never modified)
+    const bodyWithoutOptOut = "Hi Jordan,\n\nQuick question.\n\nBest,\nAlex";
+    const missingOptOut = analyzeDeliverability({
+      ...cleanInput,
+      businessAddress: "",
+      body: bodyWithoutOptOut,
+    });
+    expect(missingOptOut.status).toBe("warn");
+    expect(
+      missingOptOut.warnings.some((w) => w.code === "missing_address_or_optout")
+    ).toBe(true);
+    expect(bodyWithoutOptOut).not.toContain("{{unsubscribe_url}}");
+  });
+
+  it("Prompt 21 (B-11d): ignores campaign markers (TEST_LIVE_SEND_DEC2), merge tags, URLs, and short acronyms in caps check while still warning on real ALL-CAPS subjects", () => {
+    const falseCaps = analyzeDeliverability({
+      ...cleanInput,
+      subject: "Quick CRM and SaaS idea [TEST_LIVE_SEND_DEC2]",
+      body:
+        "Hi {{FIRST_NAME}},\n\n" +
+        "We help HVAC and B2B teams stay GDPR and DMARC compliant with our API.\n" +
+        "Check https://acme.io/LIVE_DEMO?UTM_CAMPAIGN=TEST_LIVE_SEND_DEC2 later if helpful.\n\n" +
+        "Best,\nAlex\n\n500 Market St, San Francisco, CA 94105\nOpt out: https://acme.io/u/tok1",
+      rawBodyTemplate:
+        "Hi {{FIRST_NAME}},\n\nWe help HVAC and B2B teams stay GDPR and DMARC compliant with our API.\n\nBest,\nAlex\n\n{{unsubscribe_url}}",
+    });
+
+    expect(
+      falseCaps.warnings.some((w) => w.code === "caps_or_exclamations")
+    ).toBe(false);
+
+    // Real ALL-CAPS subject MUST still warn
+    const realAllCaps = analyzeDeliverability({
+      ...cleanInput,
+      subject: "URGENT PROPOSAL FOR YOUR TEAM TODAY",
+    });
+    expect(realAllCaps.status).toBe("warn");
+    expect(
+      realAllCaps.warnings.some((w) => w.code === "caps_or_exclamations")
+    ).toBe(true);
   });
 });

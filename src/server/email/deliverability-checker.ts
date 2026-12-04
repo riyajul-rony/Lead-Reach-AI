@@ -1,7 +1,10 @@
-import { analyzeSpamRisk } from "@/server/email/spam-checker";
+import {
+  analyzeSpamRisk,
+  stripNonProseForCapsCheck,
+} from "@/server/email/spam-checker";
 import { resolveSenderFirstName } from "@/server/email/sender-identity";
 
-export type DeliverabilitySeverity = "error" | "warn";
+export type DeliverabilitySeverity = "error" | "warn" | "info";
 
 export interface DeliverabilityIssue {
   code: string;
@@ -53,6 +56,7 @@ export interface DeliverabilityCheckResult {
   canLaunch: boolean;
   errors: DeliverabilityIssue[];
   warnings: DeliverabilityIssue[];
+  infos: DeliverabilityIssue[];
   summary: {
     wordCount: number;
     linkCount: number;
@@ -62,6 +66,9 @@ export interface DeliverabilityCheckResult {
 
 export const MISSING_ADDRESS_OR_OPTOUT_WARNING_MESSAGE =
   "Your text has no postal address or opt-out line. For US/UK recipients commercial email generally requires both (CAN-SPAM, PECR/GDPR). The List-Unsubscribe header is still sent.";
+
+export const MISSING_POSTAL_ADDRESS_INFO_MESSAGE =
+  "No physical postal address was detected in your copy. Lead Reach AI intentionally leaves your email untouched without auto-appending a footer; insert {{business_address}} or your address if required by your jurisdiction.";
 
 const URL_SHORTENERS = new Set([
   "bit.ly",
@@ -173,12 +180,37 @@ function extractSignatureCandidateName(body: string): string | null {
   return null;
 }
 
-function detectOptOutAndAddress(body: string, businessAddress?: string | null) {
+function isOptOutUrl(rawUrl: string): boolean {
+  return /\/u\/|[?&](?:unsubscribe|optout|opt_out)=|\/(?:unsubscribe|opt-out|optout)\b/i.test(
+    rawUrl
+  );
+}
+
+function detectOptOutAndAddress(
+  body: string,
+  rawBody: string,
+  businessAddress?: string | null
+) {
   const lower = body.toLowerCase();
-  const hasOptOut =
-    /\/u\/|unsubscribe|opt[- ]?out|reply\s+["']?stop|stop receiving|remove me from/i.test(
-      body
+  const combined = `${rawBody}\n${body}`;
+  const hasUnsubscribeVar = /\{\{\s*unsubscribe_url\s*\}\}/i.test(combined);
+  const hasUnsubscribeOrPath =
+    /\/u\/|unsubscribe|list-unsubscribe/i.test(combined);
+  const hasOptOutPhraseWithLink =
+    /(?:opt[- ]?out|remove me|stop receiving|stop emails|manage preferences|email preferences)[\s\S]{0,80}(?:https?:\/\/|www\.|href=|\/u\/|\{\{\s*unsubscribe_url\s*\}\}|#)/i.test(
+      combined
+    ) ||
+    /(?:https?:\/\/|www\.|\/u\/)[^\s<>"')]+[\s\S]{0,60}(?:opt[- ]?out|remove me|unsubscribe)/i.test(
+      combined
     );
+  const hasReplyStop = /reply\s+["']?stop\b/i.test(combined);
+
+  const hasOptOut = Boolean(
+    hasUnsubscribeVar ||
+      hasUnsubscribeOrPath ||
+      hasOptOutPhraseWithLink ||
+      hasReplyStop
+  );
 
   const cleanAddr = (businessAddress || "").trim().toLowerCase();
   const hasWorkspaceAddressRendered = Boolean(
@@ -203,6 +235,7 @@ export function analyzeDeliverability(
 ): DeliverabilityCheckResult {
   const errors: DeliverabilityIssue[] = [];
   const warnings: DeliverabilityIssue[] = [];
+  const infos: DeliverabilityIssue[] = [];
 
   const subject = (input.subject || "").trim();
   const body = (input.body || "").trim();
@@ -232,7 +265,9 @@ export function analyzeDeliverability(
     });
   }
 
-  if (/\{\{[^{}]+\}\}/.test(subject) || /\{\{[^{}]+\}\}/.test(body)) {
+  const unresolvedSubject = subject.replace(/\{\{\s*unsubscribe_url\s*\}\}/gi, "");
+  const unresolvedBody = body.replace(/\{\{\s*unsubscribe_url\s*\}\}/gi, "");
+  if (/\{\{[^{}]+\}\}/.test(unresolvedSubject) || /\{\{[^{}]+\}\}/.test(unresolvedBody)) {
     errors.push({
       code: "unresolved_variables",
       severity: "error",
@@ -381,8 +416,9 @@ export function analyzeDeliverability(
     }
   }
 
-  const urls = extractUrls(body);
-  if (stepNo === 1 && urls.length > 0) {
+  const allUrls = extractUrls(body);
+  const nonOptOutUrls = allUrls.filter((u) => !isOptOutUrl(u));
+  if (stepNo === 1 && nonOptOutUrls.length > 0) {
     warnings.push({
       code: "step1_links_present",
       severity: "warn",
@@ -395,7 +431,7 @@ export function analyzeDeliverability(
   const shorteners: string[] = [];
   const crossDomainUrls: string[] = [];
   const longUrls: string[] = [];
-  for (const url of urls) {
+  for (const url of nonOptOutUrls) {
     const host = parseHostname(url);
     if (host && URL_SHORTENERS.has(host)) {
       shorteners.push(host);
@@ -452,14 +488,22 @@ export function analyzeDeliverability(
 
   const { hasOptOut, hasPostalAddress } = detectOptOutAndAddress(
     body,
+    rawBody,
     input.businessAddress
   );
-  if (!hasOptOut || !hasPostalAddress) {
+  if (!hasOptOut) {
     warnings.push({
       code: "missing_address_or_optout",
       severity: "warn",
       title: "No postal address or opt-out line in body",
       message: MISSING_ADDRESS_OR_OPTOUT_WARNING_MESSAGE,
+    });
+  } else if (!hasPostalAddress) {
+    infos.push({
+      code: "missing_postal_address_info",
+      severity: "info",
+      title: "Optional postal address note",
+      message: MISSING_POSTAL_ADDRESS_INFO_MESSAGE,
     });
   }
 
@@ -477,9 +521,10 @@ export function analyzeDeliverability(
     });
   }
 
-  const exclamationCount = (`${subject} ${body}`.match(/!/g) || []).length;
+  const proseForCaps = stripNonProseForCapsCheck(`${subject} ${body}`);
+  const exclamationCount = (proseForCaps.match(/!/g) || []).length;
   const hasCapsFlag = spam.flags.some((f) => f.type === "caps");
-  const hasExcessiveCapsWord = /\b[A-Z]{4,}\b/.test(`${subject} ${body}`);
+  const hasExcessiveCapsWord = /\b[A-Z]{4,}\b/.test(proseForCaps);
   if (hasCapsFlag || hasExcessiveCapsWord || exclamationCount > 1) {
     warnings.push({
       code: "caps_or_exclamations",
@@ -520,9 +565,10 @@ export function analyzeDeliverability(
     canLaunch: errors.length === 0,
     errors,
     warnings,
+    infos,
     summary: {
       wordCount,
-      linkCount: urls.length,
+      linkCount: allUrls.length,
       spamScore: spam.score,
     },
   };
