@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/server/auth/session";
 import { db, scoped } from "@/server/db";
-import { encrypt } from "@/server/crypto";
+import { encrypt, last4 } from "@/server/crypto";
 import { assertLimit } from "@/server/billing/limits";
+import { getAppUrl, getConfig } from "@/server/config";
+import { FACEBOOK_PAGE_SCOPES, getMetaAppCredentials } from "@/server/providers/social/meta-oauth";
+import { maskSocialToken } from "@/server/providers/social/token-service";
 
 export async function GET() {
   const session = await getSessionUser();
@@ -10,9 +13,16 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const rawAccounts = await db.social_accounts.findMany({
-    where: scoped(session.user.id),
-  });
+  const [rawAccounts, metaCreds, linkedinClientId, linkedinClientSecret, appUrl] =
+    await Promise.all([
+      db.social_accounts.findMany({
+        where: scoped(session.user.id),
+      }),
+      getMetaAppCredentials(),
+      getConfig("LINKEDIN_CLIENT_ID").catch(() => undefined),
+      getConfig("LINKEDIN_CLIENT_SECRET").catch(() => undefined),
+      getAppUrl().catch(() => "http://localhost:3000"),
+    ]);
 
   const safeAccounts = (rawAccounts || []).map((acc: any) => ({
     id: acc.id,
@@ -21,10 +31,26 @@ export async function GET() {
     display_name: acc.display_name,
     picture_url: acc.picture_url,
     status: acc.status || "active",
+    last_error: acc.last_error || null,
+    token_expires_at: acc.token_expires_at || null,
+    token_last4: acc.token_last4 || null,
+    token_masked: maskSocialToken(acc.token_last4, Boolean(acc.access_token_enc)),
+    scopes: acc.scopes || [],
     created_at: acc.created_at,
   }));
 
-  return NextResponse.json({ data: safeAccounts });
+  const baseAppUrl = appUrl.replace(/\/$/, "");
+
+  return NextResponse.json({
+    data: safeAccounts,
+    config: {
+      metaConfigured: metaCreds.configured,
+      linkedinConfigured: Boolean(linkedinClientId?.trim() && linkedinClientSecret?.trim()),
+      facebookRedirectUri: `${baseAppUrl}/api/v1/social/oauth/facebook`,
+      instagramRedirectUri: `${baseAppUrl}/api/v1/social/oauth/instagram`,
+      requiredPermissions: [...FACEBOOK_PAGE_SCOPES],
+    },
+  });
 }
 
 export async function POST(req: NextRequest) {
@@ -85,6 +111,7 @@ export async function POST(req: NextRequest) {
   }
 
   const cleanToken = rawToken || `token_${Date.now()}`;
+  const tokenLast4 = last4(cleanToken);
   const encryptedToken = encrypt(cleanToken);
 
   const saved = await db.social_accounts.upsert({
@@ -102,13 +129,16 @@ export async function POST(req: NextRequest) {
       display_name: String(display_name).trim(),
       picture_url: picture_url || null,
       access_token_enc: encryptedToken,
+      token_last4: tokenLast4,
       scopes: ["publish_posts"],
       status: "active",
+      last_error: null,
     },
     update: {
       display_name: String(display_name).trim(),
       picture_url: picture_url || null,
       access_token_enc: encryptedToken,
+      token_last4: tokenLast4,
       status: "active",
       last_error: null,
       updated_at: new Date(),
@@ -122,6 +152,8 @@ export async function POST(req: NextRequest) {
       external_id: saved.external_id,
       display_name: saved.display_name,
       status: saved.status,
+      token_last4: tokenLast4,
+      token_masked: maskSocialToken(tokenLast4, true),
     },
   });
 }

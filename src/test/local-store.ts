@@ -352,9 +352,17 @@ export const localDevStore = {
   },
   saveSocialAccount: (item: any) => {
     const store = loadStore();
-    const idx = store.social_accounts.findIndex((a) => a.id === item.id || (a.provider === item.provider && a.external_id === item.external_id));
+    const idx = store.social_accounts.findIndex(
+      (a) =>
+        (item.id && a.id === item.id) ||
+        (a.user_id === item.user_id && a.provider === item.provider && a.external_id === item.external_id)
+    );
     if (idx >= 0) {
-      store.social_accounts[idx] = { ...store.social_accounts[idx], ...item, updated_at: new Date().toISOString() };
+      const merged: Record<string, any> = { ...store.social_accounts[idx], updated_at: new Date().toISOString() };
+      for (const [k, v] of Object.entries(item)) {
+        if (v !== undefined) merged[k] = v;
+      }
+      store.social_accounts[idx] = merged;
     } else {
       store.social_accounts.push({
         id: item.id || `acc-${Math.random().toString(36).slice(2, 10)}`,

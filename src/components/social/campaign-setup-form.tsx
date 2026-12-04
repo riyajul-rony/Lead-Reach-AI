@@ -31,6 +31,8 @@ export function CampaignSetupForm({
   // Connected accounts & API keys
   const [accounts, setAccounts] = useState<any[]>([]);
   const [selectedAccountId, setSelectedAccountId] = useState<string>("");
+  const [metaConfigured, setMetaConfigured] = useState<boolean | null>(null);
+  const [showManualFallback, setShowManualFallback] = useState(false);
   const [apiKeys, setApiKeys] = useState<any[]>(initialApiKeys);
   const [hasSystemOpenAiKey, setHasSystemOpenAiKey] = useState(initialHasSystemOpenAiKey);
   const [selectedKeyId, setSelectedKeyId] = useState<string>(initialApiKeys[0]?.id || "");
@@ -74,6 +76,9 @@ export function CampaignSetupForm({
     fetch("/api/v1/social/accounts")
       .then((res) => res.json())
       .then((data) => {
+        if (data.config && typeof data.config.metaConfigured === "boolean") {
+          setMetaConfigured(data.config.metaConfigured);
+        }
         if (data.data) {
           const matching = data.data.filter((a: any) => a.provider === provider);
           setAccounts(matching);
@@ -234,53 +239,87 @@ export function CampaignSetupForm({
                   Target {provider.toUpperCase()} Page / Account *
                 </label>
                 {accounts.length > 0 ? (
-                  <select
-                    className="input text-xs h-9 w-full"
-                    value={selectedAccountId}
-                    onChange={(e) => setSelectedAccountId(e.target.value)}
-                    required
-                  >
-                    {accounts.map((a) => (
-                      <option key={a.id} value={a.id} className="bg-surface">
-                        {a.display_name} ({a.external_id})
-                      </option>
-                    ))}
-                  </select>
+                  <div className="space-y-1.5">
+                    <select
+                      className="input text-xs h-9 w-full"
+                      value={selectedAccountId}
+                      onChange={(e) => setSelectedAccountId(e.target.value)}
+                      required
+                    >
+                      {accounts.map((a) => (
+                        <option key={a.id} value={a.id} className="bg-surface">
+                          {a.display_name} ({a.external_id})
+                          {a.status === "needs_reconnect" ? " — Needs Reconnect" : ""}
+                        </option>
+                      ))}
+                    </select>
+                    {accounts.find((a) => a.id === selectedAccountId)?.status === "needs_reconnect" && (
+                      <p className="text-[11px] text-amber-400">
+                        This Page needs reconnection in{" "}
+                        <Link href="/app/social" className="underline font-medium">
+                          Social Hub
+                        </Link>
+                        .
+                      </p>
+                    )}
+                  </div>
                 ) : (
                   <div className="space-y-2">
-                    <div className="p-2.5 rounded-lg bg-bgSubtle border border-border text-xs text-muted space-y-1">
+                    <div className="p-2.5 rounded-lg bg-bgSubtle border border-border text-xs text-muted space-y-1.5">
                       <span className="font-medium text-fg block">No accounts linked yet</span>
-                      <p className="text-[11px]">
-                        <Link href="/app/social" className="text-fg underline">
-                          Connect via Official OAuth in Social Hub
-                        </Link>{" "}
-                        or enter credentials below:
-                      </p>
+                      {(provider === "facebook" || provider === "instagram") && metaConfigured === false ? (
+                        <p className="text-[11px] text-amber-400">
+                          Meta OAuth is not configured yet (<code className="font-mono">META_APP_ID</code> /{" "}
+                          <code className="font-mono">META_APP_SECRET</code>). Configure in Social Hub or expand Advanced below.
+                        </p>
+                      ) : (
+                        <a
+                          href={`/api/v1/social/oauth/${provider}?action=authorize`}
+                          className="btn btn-primary text-xs inline-flex items-center gap-1.5"
+                        >
+                          <Link2 size={12} /> Connect via Official OAuth
+                        </a>
+                      )}
                     </div>
-                    <input
-                      type="text"
-                      className="input text-xs h-9 w-full"
-                      placeholder="Page Name (e.g. Brand Studio)"
-                      value={customPageName}
-                      onChange={(e) => setCustomPageName(e.target.value)}
-                      required
-                    />
-                    <input
-                      type="text"
-                      className="input text-xs font-mono h-9 w-full"
-                      placeholder="Page ID / Account ID"
-                      value={customPageId}
-                      onChange={(e) => setCustomPageId(e.target.value)}
-                      required
-                    />
-                    <input
-                      type="password"
-                      className="input text-xs font-mono h-9 w-full"
-                      placeholder="Access Token *"
-                      value={customAccessToken}
-                      onChange={(e) => setCustomAccessToken(e.target.value)}
-                      required
-                    />
+
+                    <button
+                      type="button"
+                      onClick={() => setShowManualFallback((prev) => !prev)}
+                      className="text-[11px] font-medium text-muted hover:text-fg underline cursor-pointer"
+                    >
+                      {showManualFallback
+                        ? "Hide Advanced: Manual Token Fallback"
+                        : "Advanced: Manual Token Fallback"}
+                    </button>
+
+                    {showManualFallback && (
+                      <div className="space-y-2 pt-1">
+                        <input
+                          type="text"
+                          className="input text-xs h-9 w-full"
+                          placeholder="Page Name (e.g. Brand Studio)"
+                          value={customPageName}
+                          onChange={(e) => setCustomPageName(e.target.value)}
+                          required
+                        />
+                        <input
+                          type="text"
+                          className="input text-xs font-mono h-9 w-full"
+                          placeholder="Page ID / Account ID"
+                          value={customPageId}
+                          onChange={(e) => setCustomPageId(e.target.value)}
+                          required
+                        />
+                        <input
+                          type="password"
+                          className="input text-xs font-mono h-9 w-full"
+                          placeholder="Access Token *"
+                          value={customAccessToken}
+                          onChange={(e) => setCustomAccessToken(e.target.value)}
+                          required
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

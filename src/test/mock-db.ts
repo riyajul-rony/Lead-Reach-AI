@@ -476,9 +476,18 @@ class LocalDevMockDb {
 
   social_accounts = {
     findMany: async ({ where }: any = {}) => {
-      return localDevStore.getSocialAccounts(
-        (a) => (!where?.user_id || a.user_id === where.user_id) && (!where?.provider || a.provider === where.provider)
-      );
+      return localDevStore.getSocialAccounts((a) => {
+        if (where?.user_id && a.user_id !== where.user_id) return false;
+        if (where?.provider && a.provider !== where.provider) return false;
+        if (where?.status) {
+          if (where.status?.in && Array.isArray(where.status.in)) {
+            if (!where.status.in.includes(a.status || "active")) return false;
+          } else if (typeof where.status === "string" && (a.status || "active") !== where.status) {
+            return false;
+          }
+        }
+        return true;
+      });
     },
     findFirst: async ({ where }: any = {}) => {
       return localDevStore.findSocialAccount(
@@ -486,7 +495,8 @@ class LocalDevMockDb {
           (!where?.user_id || a.user_id === where.user_id) &&
           (!where?.provider || a.provider === where.provider) &&
           (!where?.id || a.id === where.id) &&
-          (!where?.external_id || a.external_id === where.external_id)
+          (!where?.external_id || a.external_id === where.external_id) &&
+          (!where?.status || (a.status || "active") === where.status)
       );
     },
     findUnique: async ({ where }: any = {}) => {

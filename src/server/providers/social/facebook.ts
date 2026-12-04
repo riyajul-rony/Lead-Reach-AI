@@ -1,9 +1,15 @@
-import { getConfig } from "@/server/config";
 import type { SocialProvider, ConnectedAccount, PostContent, PublishResult } from "./types";
+import { last4 } from "@/server/crypto";
 import { logger } from "@/server/logger";
-
-const GRAPH_API_VERSION = "v21.0";
-const GRAPH_BASE = `https://graph.facebook.com/${GRAPH_API_VERSION}`;
+import {
+  GRAPH_BASE,
+  FACEBOOK_PAGE_SCOPES,
+  MetaGraphApiError,
+  buildMetaOAuthDialogUrl,
+  exchangeCodeForLongLivedMetaUserToken,
+  getMetaAppCredentials,
+  inspectMetaTokenExpiry,
+} from "./meta-oauth";
 
 export class FacebookProvider implements SocialProvider {
   id = "facebook" as const;
@@ -14,49 +20,63 @@ export class FacebookProvider implements SocialProvider {
   };
 
   getAuthUrl(state: string, redirectUri: string): string {
-    const appId = process.env.META_APP_ID || "";
-    const scopes = ["pages_show_list", "pages_manage_posts", "pages_read_engagement"].join(",");
-    const params = new URLSearchParams({
-      client_id: appId,
-      redirect_uri: redirectUri,
+    const appId = (process.env.META_APP_ID || "").trim();
+    return buildMetaOAuthDialogUrl({
+      appId,
+      redirectUri,
       state,
-      scope: scopes,
-      response_type: "code",
+      scopes: FACEBOOK_PAGE_SCOPES,
     });
-    return `https://www.facebook.com/${GRAPH_API_VERSION}/dialog/oauth?${params.toString()}`;
+  }
+
+  async getAuthUrlAsync(state: string, redirectUri: string): Promise<string> {
+    const { appId, configured } = await getMetaAppCredentials();
+    if (!configured) {
+      throw new Error(
+        "Meta App credentials (META_APP_ID and META_APP_SECRET) are not configured on the server."
+      );
+    }
+    return buildMetaOAuthDialogUrl({
+      appId,
+      redirectUri,
+      state,
+      scopes: FACEBOOK_PAGE_SCOPES,
+    });
   }
 
   async handleCallback(code: string, redirectUri: string): Promise<ConnectedAccount[]> {
-    const appId = await getConfig("META_APP_ID");
-    const appSecret = await getConfig("META_APP_SECRET");
-    if (!appId || !appSecret) {
+    const { appId, appSecret, configured } = await getMetaAppCredentials();
+    if (!configured) {
       throw new Error("Meta App ID or App Secret is not configured.");
     }
 
-    // 1. Exchange authorization code for user access token
-    const tokenUrl = `${GRAPH_BASE}/oauth/access_token?` + new URLSearchParams({
-      client_id: appId,
-      client_secret: appSecret,
-      redirect_uri: redirectUri,
+    // 1. Code -> short-lived user token -> 60-day long-lived user token
+    const longUser = await exchangeCodeForLongLivedMetaUserToken({
       code,
+      redirectUri,
+      appId,
+      appSecret,
     });
 
-    const tokenRes = await fetch(tokenUrl);
-    const tokenData = await tokenRes.json();
-    if (!tokenRes.ok || tokenData.error) {
-      logger.error({ err: tokenData.error }, "Failed to exchange Facebook code for access token");
-      throw new Error(tokenData.error?.message || "Failed to exchange token with Facebook");
-    }
-
-    const userAccessToken = tokenData.access_token;
-
-    // 2. Fetch the user's Facebook Pages (accounts)
-    const pagesUrl = `${GRAPH_BASE}/me/accounts?fields=id,name,picture,access_token&access_token=${userAccessToken}`;
+    // 2. Fetch user's managed Facebook Pages (returns long-lived / non-expiring Page access tokens)
+    const pagesUrl =
+      `${GRAPH_BASE}/me/accounts?` +
+      new URLSearchParams({
+        fields: "id,name,picture,access_token",
+        access_token: longUser.accessToken,
+      });
     const pagesRes = await fetch(pagesUrl);
-    const pagesData = await pagesRes.json();
+    const pagesData = await pagesRes.json().catch(() => ({}));
 
     if (!pagesRes.ok || pagesData.error) {
-      throw new Error(pagesData.error?.message || "Failed to retrieve Facebook Pages");
+      throw new MetaGraphApiError(
+        pagesData.error?.message || "Failed to retrieve Facebook Pages",
+        {
+          code: pagesData.error?.code,
+          subcode: pagesData.error?.error_subcode,
+          statusCode: pagesRes.status,
+        }
+      );
     }
 
     const pages = (pagesData.data || []) as Array<{
@@ -66,13 +86,32 @@ export class FacebookProvider implements SocialProvider {
       access_token: string;
     }>;
 
-    return pages.map((page) => ({
-      externalId: page.id,
-      displayName: page.name,
-      pictureUrl: page.picture?.data?.url,
-      accessToken: page.access_token,
-      scopes: ["pages_manage_posts"],
-    }));
+    // 3. Inspect each Page token's expires_at via /debug_token (preserve null when expires_at === 0)
+    const connected: ConnectedAccount[] = [];
+    for (const page of pages) {
+      const tokenInfo = await inspectMetaTokenExpiry({
+        inputToken: page.access_token,
+        appId,
+        appSecret,
+      });
+      if (!tokenInfo.isValid) {
+        continue;
+      }
+
+      connected.push({
+        externalId: page.id,
+        displayName: page.name,
+        pictureUrl: page.picture?.data?.url,
+        accessToken: page.access_token,
+        refreshToken: longUser.accessToken,
+        expiresAt: tokenInfo.expiresAt,
+        expiresInSeconds: tokenInfo.expiresInSeconds,
+        tokenLast4: last4(page.access_token),
+        scopes: [...FACEBOOK_PAGE_SCOPES],
+      });
+    }
+
+    return connected;
   }
 
   async publish(accountToken: string, pageId: string, post: PostContent): Promise<PublishResult> {
@@ -80,7 +119,6 @@ export class FacebookProvider implements SocialProvider {
     let body: Record<string, string>;
 
     if (post.imageUrl) {
-      // Photo post to Page
       url = `${GRAPH_BASE}/${pageId}/photos`;
       body = {
         url: post.imageUrl,
@@ -88,7 +126,6 @@ export class FacebookProvider implements SocialProvider {
         access_token: accountToken,
       };
     } else {
-      // Feed text post to Page
       url = `${GRAPH_BASE}/${pageId}/feed`;
       body = {
         message: post.caption,
@@ -108,8 +145,7 @@ export class FacebookProvider implements SocialProvider {
         process.env.NODE_ENV === "development" || process.env.NODE_ENV === "test";
       if (
         isDevOrTest &&
-        (process.env.NODE_ENV === "test" ||
-          accountToken.includes("mock") ||
+        (accountToken.includes("mock") ||
           accountToken.includes("test") ||
           !accountToken.includes("EA"))
       ) {
@@ -119,8 +155,18 @@ export class FacebookProvider implements SocialProvider {
           url: `https://facebook.com/${pageId}/posts/${fakeId}`,
         };
       }
-      logger.error({ err: result.error, pageId }, "Failed to publish post to Facebook Page");
-      throw new Error(result.error?.message || "Facebook publish request failed");
+      logger.error(
+        { code: result.error?.code, status: res.status, pageId },
+        "Failed to publish post to Facebook Page"
+      );
+      throw new MetaGraphApiError(
+        result.error?.message || "Facebook publish request failed",
+        {
+          code: result.error?.code,
+          subcode: result.error?.error_subcode,
+          statusCode: res.status,
+        }
+      );
     }
 
     const postId = result.post_id || result.id;

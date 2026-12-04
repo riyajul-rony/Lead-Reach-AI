@@ -54,6 +54,17 @@ interface SocialAccount {
   display_name: string;
   picture_url?: string;
   status: string;
+  last_error?: string | null;
+  token_masked?: string | null;
+  token_expires_at?: string | null;
+}
+
+export interface SocialOAuthConfigStatus {
+  metaConfigured: boolean;
+  linkedinConfigured: boolean;
+  facebookRedirectUri: string;
+  instagramRedirectUri?: string;
+  requiredPermissions: string[];
 }
 
 interface PlatformConfig {
@@ -88,10 +99,29 @@ const PLATFORMS: PlatformConfig[] = [
   },
 ];
 
-export function SocialHubManager() {
-  const [accounts, setAccounts] = useState<SocialAccount[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [modalProvider, setModalProvider] = useState<"facebook" | "instagram" | "linkedin" | null>(null);
+export function SocialHubManager({
+  initialAccounts,
+  initialConfig,
+  initialModalProvider = null,
+}: {
+  initialAccounts?: SocialAccount[];
+  initialConfig?: SocialOAuthConfigStatus;
+  initialModalProvider?: "facebook" | "instagram" | "linkedin" | null;
+}) {
+  const [accounts, setAccounts] = useState<SocialAccount[]>(initialAccounts ?? []);
+  const [oauthConfig, setOauthConfig] = useState<SocialOAuthConfigStatus>(
+    initialConfig ?? {
+      metaConfigured: false,
+      linkedinConfigured: false,
+      facebookRedirectUri: "/api/v1/social/oauth/facebook",
+      requiredPermissions: ["pages_show_list", "pages_manage_posts", "pages_read_engagement"],
+    }
+  );
+  const [loading, setLoading] = useState(!initialAccounts);
+  const [modalProvider, setModalProvider] = useState<"facebook" | "instagram" | "linkedin" | null>(
+    initialModalProvider
+  );
+  const [showAdvancedManual, setShowAdvancedManual] = useState(false);
 
   // Form state
   const [displayName, setDisplayName] = useState("");
@@ -109,6 +139,9 @@ export function SocialHubManager() {
       if (data.data) {
         setAccounts(data.data);
       }
+      if (data.config) {
+        setOauthConfig(data.config);
+      }
     } catch {
       // ignore
     } finally {
@@ -124,9 +157,14 @@ export function SocialHubManager() {
       const params = new URLSearchParams(window.location.search);
       const connected = params.get("connected");
       const count = params.get("count");
+      const setup = params.get("setup");
       const err = params.get("error");
       if (connected) {
         setSuccessBanner(`Successfully connected ${connected.toUpperCase()} (${count || 1} account${Number(count) > 1 ? "s" : ""})!`);
+        window.history.replaceState({}, document.title, window.location.pathname);
+      } else if (setup === "facebook" || setup === "instagram" || setup === "linkedin") {
+        setModalProvider(setup);
+        setShowAdvancedManual(false);
         window.history.replaceState({}, document.title, window.location.pathname);
       } else if (err) {
         setErrorBanner(err);
@@ -137,6 +175,7 @@ export function SocialHubManager() {
 
   const openConnectModal = (provider: "facebook" | "instagram" | "linkedin") => {
     setModalProvider(provider);
+    setShowAdvancedManual(false);
     setDisplayName("");
     setExternalId("");
     setAccessToken("");
@@ -261,24 +300,57 @@ export function SocialHubManager() {
                 {/* Connected Accounts List */}
                 {isConnected && (
                   <div className="space-y-1.5 pt-2">
-                    {connectedAccs.map((acc) => (
-                      <div
-                        key={acc.id}
-                        className="flex items-center justify-between p-2 rounded-lg bg-bgSubtle border border-border text-xs"
-                      >
-                        <div className="truncate pr-2">
-                          <span className="font-medium text-fg block truncate">{acc.display_name}</span>
-                          <span className="text-[10px] text-muted font-mono">ID: {acc.external_id}</span>
-                        </div>
-                        <button
-                          onClick={() => handleDisconnect(acc.id, acc.display_name)}
-                          className="text-danger hover:bg-dangerBg p-1 rounded-md transition-colors"
-                          title="Disconnect Account"
+                    {connectedAccs.map((acc) => {
+                      const needsReconnect = acc.status === "needs_reconnect";
+                      return (
+                        <div
+                          key={acc.id}
+                          className={`flex items-center justify-between p-2 rounded-lg border text-xs ${
+                            needsReconnect
+                              ? "bg-amber-500/10 border-amber-500/40"
+                              : "bg-bgSubtle border-border"
+                          }`}
                         >
-                          <Unlink size={13} />
-                        </button>
-                      </div>
-                    ))}
+                          <div className="min-w-0 pr-2 space-y-0.5">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-medium text-fg block truncate">{acc.display_name}</span>
+                              {needsReconnect && (
+                                <Badge variant="warning" size="sm" className="text-[10px]">
+                                  Needs Reconnect
+                                </Badge>
+                              )}
+                            </div>
+                            <span className="text-[10px] text-muted font-mono block truncate">
+                              ID: {acc.external_id}
+                              {acc.token_masked ? ` • Token: ${acc.token_masked}` : ""}
+                            </span>
+                            {needsReconnect && acc.last_error && (
+                              <span className="text-[10px] text-amber-400 block truncate">
+                                {acc.last_error}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {needsReconnect && (
+                              <button
+                                type="button"
+                                onClick={() => openConnectModal(p.id)}
+                                className="text-[11px] font-medium text-brand hover:underline px-1.5 py-0.5 cursor-pointer"
+                              >
+                                Reconnect
+                              </button>
+                            )}
+                            <button
+                              onClick={() => handleDisconnect(acc.id, acc.display_name)}
+                              className="text-danger hover:bg-dangerBg p-1 rounded-md transition-colors"
+                              title="Disconnect Account"
+                            >
+                              <Unlink size={13} />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -339,90 +411,135 @@ export function SocialHubManager() {
               </div>
             )}
 
-            {/* Option A: Direct OAuth Connection */}
-            <div className="space-y-3">
-              <a
-                href={`/api/v1/social/oauth/${modalProvider}?action=authorize`}
-                className="w-full h-9 rounded-lg text-xs font-semibold bg-[var(--brand-emerald)] text-[var(--brand-emerald-fg)] flex items-center justify-center gap-2 hover:bg-[var(--brand-emerald-hover)] transition-colors"
+            {/* Option A: Official OAuth Connection or Setup Instructions */}
+            {((modalProvider === "facebook" || modalProvider === "instagram") && !oauthConfig.metaConfigured) ? (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs space-y-2">
+                <div className="font-semibold text-fg flex items-center gap-1.5">
+                  <AlertCircle size={14} className="text-amber-400 shrink-0" />
+                  <span>Meta App OAuth is not configured on the server yet</span>
+                </div>
+                <p className="text-[11px] text-muted leading-relaxed">
+                  To enable 1-click Facebook Login for Pages, configure your Meta App credentials in{" "}
+                  <code className="font-mono text-fg">META_APP_ID</code> and{" "}
+                  <code className="font-mono text-fg">META_APP_SECRET</code> (env or Admin Setup).
+                </p>
+                <div className="rounded bg-surface/70 border border-border p-2.5 text-[11px] space-y-1 font-mono text-muted">
+                  <div>
+                    <span className="text-fg font-semibold">Redirect URI:</span>{" "}
+                    {modalProvider === "instagram"
+                      ? oauthConfig.instagramRedirectUri || "/api/v1/social/oauth/instagram"
+                      : oauthConfig.facebookRedirectUri}
+                  </div>
+                  <div>
+                    <span className="text-fg font-semibold">Permissions:</span>{" "}
+                    {oauthConfig.requiredPermissions.join(", ")}
+                  </div>
+                </div>
+                <p className="text-[11px] text-muted">
+                  Note: While your Meta App is in Development Mode, only app admins/testers can connect Pages.
+                  Public users require Meta App Review &amp; Business Verification.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                <a
+                  href={`/api/v1/social/oauth/${modalProvider}?action=authorize`}
+                  className="w-full h-9 rounded-lg text-xs font-semibold bg-[var(--brand-emerald)] text-[var(--brand-emerald-fg)] flex items-center justify-center gap-2 hover:bg-[var(--brand-emerald-hover)] transition-colors"
+                >
+                  <Link2 size={14} />
+                  <span>Connect {PLATFORMS.find((p) => p.id === modalProvider)?.name} via Official OAuth</span>
+                </a>
+                <p className="text-[11px] text-muted text-center">
+                  Tokens are encrypted at rest (AES-256-GCM) and masked in the dashboard.
+                </p>
+              </div>
+            )}
+
+            {/* Option B: Collapsible Advanced Manual Fallback */}
+            <div className="border-t border-border pt-3">
+              <button
+                type="button"
+                onClick={() => setShowAdvancedManual((prev) => !prev)}
+                className="text-xs font-medium text-muted hover:text-fg flex items-center justify-between w-full cursor-pointer"
               >
-                <Link2 size={14} />
-                <span>Connect via Official OAuth (1-Click)</span>
-              </a>
-              <div className="relative flex py-1 items-center">
-                <div className="flex-grow border-t border-border"></div>
-                <span className="flex-shrink mx-3 text-[11px] text-muted">or connect manually with Page ID</span>
-                <div className="flex-grow border-t border-border"></div>
-              </div>
+                <span>Advanced: Manual Token Fallback</span>
+                <span className="text-[11px] font-mono">{showAdvancedManual ? "Hide −" : "Show +"}</span>
+              </button>
+
+              {showAdvancedManual && (
+                <form onSubmit={handleConnectSubmit} className="space-y-3.5 pt-3">
+                  <p className="text-[11px] text-amber-400">
+                    Only use manual tokens for temporary testing. Tokens are encrypted with AES-256-GCM and masked on save.
+                  </p>
+                  <div>
+                    <label className="text-xs font-medium text-fg block mb-1">
+                      Account / Page Display Name *
+                    </label>
+                    <input
+                      type="text"
+                      className="input text-xs h-9 w-full"
+                      required
+                      placeholder="e.g. Lead Reach AI Studio"
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-medium text-fg block mb-1">
+                      {PLATFORMS.find((p) => p.id === modalProvider)?.defaultIdLabel} *
+                    </label>
+                    <input
+                      type="text"
+                      className="input text-xs font-mono h-9 w-full"
+                      required
+                      placeholder={
+                        modalProvider === "facebook"
+                          ? "e.g. 10293847561829"
+                          : modalProvider === "instagram"
+                          ? "e.g. 1784140530921"
+                          : "e.g. urn:li:organization:123456"
+                      }
+                      value={externalId}
+                      onChange={(e) => setExternalId(e.target.value)}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-medium text-fg block mb-1">
+                      Access Token *
+                    </label>
+                    <input
+                      type="password"
+                      className="input text-xs font-mono h-9 w-full"
+                      required
+                      placeholder="Paste page or profile access token"
+                      value={accessToken}
+                      onChange={(e) => setAccessToken(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="pt-2 flex items-center justify-end gap-2">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      type="button"
+                      onClick={() => setModalProvider(null)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      type="submit"
+                      disabled={submitting}
+                    >
+                      {submitting ? "Connecting..." : "Save & Connect"}
+                    </Button>
+                  </div>
+                </form>
+              )}
             </div>
-
-            <form onSubmit={handleConnectSubmit} className="space-y-3.5">
-              <div>
-                <label className="text-xs font-medium text-fg block mb-1">
-                  Account / Page Display Name *
-                </label>
-                <input
-                  type="text"
-                  className="input text-xs h-9 w-full"
-                  required
-                  placeholder="e.g. Lead Reach AI Studio"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-fg block mb-1">
-                  {PLATFORMS.find((p) => p.id === modalProvider)?.defaultIdLabel} *
-                </label>
-                <input
-                  type="text"
-                  className="input text-xs font-mono h-9 w-full"
-                  required
-                  placeholder={
-                    modalProvider === "facebook"
-                      ? "e.g. 10293847561829"
-                      : modalProvider === "instagram"
-                      ? "e.g. 1784140530921"
-                      : "e.g. urn:li:organization:123456"
-                  }
-                  value={externalId}
-                  onChange={(e) => setExternalId(e.target.value)}
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-fg block mb-1">
-                  Access Token *
-                </label>
-                <input
-                  type="password"
-                  className="input text-xs font-mono h-9 w-full"
-                  required
-                  placeholder="Paste page or profile access token"
-                  value={accessToken}
-                  onChange={(e) => setAccessToken(e.target.value)}
-                />
-              </div>
-
-              <div className="pt-3 flex items-center justify-end gap-2 border-t border-border">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  type="button"
-                  onClick={() => setModalProvider(null)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  type="submit"
-                  disabled={submitting}
-                >
-                  {submitting ? "Connecting..." : "Save & Connect"}
-                </Button>
-              </div>
-            </form>
           </div>
         </div>
       )}
