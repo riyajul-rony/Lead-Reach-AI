@@ -89,6 +89,10 @@ export function buildLeadWhereClause(
     where.search_id = params.searchId;
   }
 
+  if (params.listId && !shouldRejectInvalidUuid(params.listId)) {
+    where.list_members = { some: { list_id: params.listId } };
+  }
+
   if (params.source && ["google_maps", "meta_ads", "linkedin"].includes(params.source)) {
     where.source = params.source;
   }

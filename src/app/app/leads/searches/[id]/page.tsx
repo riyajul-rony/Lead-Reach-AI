@@ -12,6 +12,7 @@ import { requireUser } from "@/server/auth/guards";
 import { isPrismaInvalidUuidError, shouldRejectInvalidUuid } from "@/lib/route-id";
 import { BatchEnrichButton, SingleLeadEnrichButton } from "@/components/leads/lead-enrichment-actions";
 import { PastSearchExportButton } from "@/components/leads/past-search-export-button";
+import { SaveSearchToListButton } from "@/components/leads/save-search-to-list-button";
 import { Pagination } from "@/components/pagination";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -142,6 +143,7 @@ export default async function SearchRunDetailPage({
             searchTitle={searchParamsData.keyword || "leads"}
             source={search.source || "search"}
           />
+          <SaveSearchToListButton searchId={search.id} totalCount={totalLeadsCount} />
           <BatchEnrichButton unenrichedLeadIds={unenrichedIds} />
           <Link href={`/app/outreach/new?search_id=${search.id}`}>
             <Button variant="primary" size="sm" icon={<Send size={13} />}>

@@ -17,12 +17,16 @@ import {
   ChevronRight,
   Loader2,
   ExternalLink,
+  FolderKanban,
+  FolderPlus,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PastSearchExportButton } from "@/components/leads/past-search-export-button";
+import { ManageListsDialog } from "@/components/leads/manage-lists-dialog";
+import { SaveToListDialog, type LeadListItem } from "@/components/leads/save-to-list-dialog";
 import { cleanMetaAdUrl, hasUnresolvedTemplatePlaceholder } from "@/lib/meta-ads-url";
 
 export interface GatheredLeadRow {
@@ -64,10 +68,12 @@ interface GatheredLeadsTableProps {
   initialTotal: number;
   initialPage: number;
   initialPageSize: number;
+  initialLists?: LeadListItem[];
   initialFilters?: {
     q?: string;
     source?: string;
     emailStatus?: string;
+    listId?: string;
   };
 }
 
@@ -85,17 +91,22 @@ export function GatheredLeadsTable({
   initialTotal,
   initialPage,
   initialPageSize,
+  initialLists,
   initialFilters,
 }: GatheredLeadsTableProps) {
   const [leads, setLeads] = useState<GatheredLeadRow[]>(initialLeads);
   const [total, setTotal] = useState(initialTotal);
   const [page, setPage] = useState(initialPage);
   const [pageSize, setPageSize] = useState(initialPageSize);
+  const [lists, setLists] = useState<LeadListItem[]>(initialLists ?? []);
 
   const [q, setQ] = useState(initialFilters?.q || "");
   const [debouncedQ, setDebouncedQ] = useState(initialFilters?.q || "");
   const [sourceFilter, setSourceFilter] = useState(initialFilters?.source || "");
   const [emailStatusFilter, setEmailStatusFilter] = useState(initialFilters?.emailStatus || "");
+  const [listFilter, setListFilter] = useState(initialFilters?.listId || "");
+  const [manageListsOpen, setManageListsOpen] = useState(false);
+  const [addToListOpen, setAddToListOpen] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -141,12 +152,14 @@ export function GatheredLeadsTable({
     targetQ?: string;
     targetSource?: string;
     targetEmailStatus?: string;
+    targetListId?: string;
   }) => {
     const nextPage = opts?.targetPage ?? page;
     const nextPageSize = opts?.targetPageSize ?? pageSize;
     const nextQ = opts?.targetQ ?? debouncedQ;
     const nextSource = opts?.targetSource ?? sourceFilter;
     const nextEmailStatus = opts?.targetEmailStatus ?? emailStatusFilter;
+    const nextListId = opts?.targetListId ?? listFilter;
 
     setLoading(true);
     setErrorMsg(null);
@@ -158,6 +171,7 @@ export function GatheredLeadsTable({
       if (nextQ.trim()) qs.set("q", nextQ.trim());
       if (nextSource) qs.set("source", nextSource);
       if (nextEmailStatus) qs.set("email_status", nextEmailStatus);
+      if (nextListId) qs.set("list_id", nextListId);
 
       if (typeof window !== "undefined") {
         const url = new URL(window.location.href);
@@ -169,6 +183,8 @@ export function GatheredLeadsTable({
         else url.searchParams.delete("source");
         if (nextEmailStatus) url.searchParams.set("email_status", nextEmailStatus);
         else url.searchParams.delete("email_status");
+        if (nextListId) url.searchParams.set("list_id", nextListId);
+        else url.searchParams.delete("list_id");
         window.history.replaceState(null, "", url.toString());
       }
 
@@ -200,7 +216,7 @@ export function GatheredLeadsTable({
     }
     fetchLeadsPage({ targetPage: page, targetPageSize: pageSize });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, pageSize, debouncedQ, sourceFilter, emailStatusFilter]);
+  }, [page, pageSize, debouncedQ, sourceFilter, emailStatusFilter, listFilter]);
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
@@ -359,7 +375,9 @@ export function GatheredLeadsTable({
     }
   };
 
-  const hasActiveFilters = Boolean(debouncedQ.trim() || sourceFilter || emailStatusFilter);
+  const hasActiveFilters = Boolean(
+    debouncedQ.trim() || sourceFilter || emailStatusFilter || listFilter
+  );
 
   return (
     <div className="rounded-[8px] border border-border bg-surface p-5 space-y-4 transition-colors duration-150 hover:border-borderStrong">
@@ -375,6 +393,15 @@ export function GatheredLeadsTable({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            icon={<FolderKanban size={13} />}
+            onClick={() => setManageListsOpen(true)}
+          >
+            Manage Lists
+          </Button>
           {exportLeads.length > 0 && (
             <PastSearchExportButton
               leads={exportLeads}
@@ -454,6 +481,23 @@ export function GatheredLeadsTable({
             <option value="unknown">Unverified</option>
           </select>
 
+          <select
+            aria-label="Filter by list"
+            value={listFilter}
+            onChange={(e) => {
+              setListFilter(e.target.value);
+              setPage(1);
+            }}
+            className="input h-9 text-xs px-2.5 max-w-[200px]"
+          >
+            <option value="">All Lists</option>
+            {lists.map((l) => (
+              <option key={l.id} value={l.id}>
+                {l.name} ({l.memberCount})
+              </option>
+            ))}
+          </select>
+
           {hasActiveFilters && (
             <Button
               type="button"
@@ -464,6 +508,7 @@ export function GatheredLeadsTable({
                 setDebouncedQ("");
                 setSourceFilter("");
                 setEmailStatusFilter("");
+                setListFilter("");
                 setPage(1);
               }}
             >
@@ -536,6 +581,15 @@ export function GatheredLeadsTable({
             </button>
           </div>
           <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              icon={<FolderPlus size={13} />}
+              onClick={() => setAddToListOpen(true)}
+            >
+              Add to list ({selectedIds.size})
+            </Button>
             <Button
               type="button"
               variant="danger"
@@ -1040,6 +1094,45 @@ export function GatheredLeadsTable({
           )}
         </div>
       </Dialog>
+
+      {manageListsOpen && (
+        <ManageListsDialog
+          open={manageListsOpen}
+          onClose={() => setManageListsOpen(false)}
+          initialLists={lists}
+          onListsChanged={(nextLists) => {
+            setLists(nextLists);
+            if (listFilter && !nextLists.some((l) => l.id === listFilter)) {
+              setListFilter("");
+              setPage(1);
+            }
+          }}
+        />
+      )}
+
+      {addToListOpen && (
+        <SaveToListDialog
+          open={addToListOpen}
+          onClose={() => setAddToListOpen(false)}
+          leadIds={Array.from(selectedIds)}
+          leadCountLabel={selectedIds.size}
+          initialLists={lists}
+          onSaved={(result) => {
+            setLists((prev) => {
+              const exists = prev.some((l) => l.id === result.list.id);
+              return exists
+                ? prev.map((l) => (l.id === result.list.id ? result.list : l))
+                : [result.list, ...prev];
+            });
+            setNoticeMsg(
+              result.addedCount > 0
+                ? `Added ${result.addedCount} lead${result.addedCount === 1 ? "" : "s"} to list "${result.list.name}".`
+                : `Selected leads are already in list "${result.list.name}".`
+            );
+            setSelectedIds(new Set());
+          }}
+        />
+      )}
     </div>
   );
 }
