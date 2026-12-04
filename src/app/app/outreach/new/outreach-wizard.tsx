@@ -52,6 +52,7 @@ import {
 } from "@/lib/sending-window";
 import { extractPersonFirstName } from "@/lib/person-name";
 import { effectiveDailyLimit, explainEffectiveDailyLimit } from "@/lib/mailbox-daily-limit";
+import { estimateCampaignSendSchedule } from "@/lib/sending-estimate";
 
 interface EmailAccountItem {
   id: string;
@@ -81,7 +82,9 @@ interface EmailAccountItem {
     userDailyLimit?: number | null;
     adminDailyLimitOverride?: number | null;
   } | null;
+  sentToday?: number;
   remainingToday?: number;
+  timezone?: string | null;
   warmup_enabled?: boolean;
   warmup_day?: number;
   warmup_start_limit?: number | null;
@@ -502,36 +505,51 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
     });
   }, [selectedAccountIds, recipients.length, accounts]);
 
-  // Allocation summary calculation
+  // Allocation summary calculation (uses effectiveDailyLimit, gaps, window time left & timezones)
   const allocationSummary = useMemo(() => {
     const totalLeads = recipients.length;
     const selected = accounts.filter((a) => selectedAccountIds.includes(a.id));
     if (selected.length === 0 || totalLeads === 0) {
-      return { totalDaily: 0, todayMax: 0, estimatedDays: 0, todaySends: 0 };
+      return {
+        totalDaily: 0,
+        todayMax: 0,
+        estimatedDays: 0,
+        todaySends: 0,
+        durationLabel: totalLeads === 0 ? "0 minutes" : "Select an inbox",
+        startLabel: null as string | null,
+        summaryText: "",
+        estimateDisclaimer:
+          "Estimate only — calculated from daily limits, intervals, sending window, and timezones.",
+      };
     }
 
-    const totalDaily = selected.reduce((sum, a) => {
-      const alloc = accountAllocations[a.id];
-      const realCap = effectiveDailyLimit(
-        alloc?.dailyLimit != null ? { ...a, user_daily_limit: alloc.dailyLimit } : a
-      );
-      return sum + realCap;
-    }, 0);
+    const est = estimateCampaignSendSchedule({
+      recipients,
+      accounts: selected.map((a) => {
+        const alloc = accountAllocations[a.id];
+        return {
+          ...a,
+          userDailyLimitOverride: alloc?.dailyLimit ?? null,
+          minWaitMinutes: alloc?.minWaitMinutes ?? ((a.min_gap_seconds || a.gap_seconds || 180) / 60),
+          maxWaitMinutes: alloc?.maxWaitMinutes ?? ((a.max_gap_seconds || 360) / 60),
+        };
+      }),
+      sendWindow: { startHour, endHour },
+      daysOfWeek,
+      campaignTimezone: timezone,
+    });
 
-    const todayMax = selected.reduce((sum, a) => {
-      const alloc = accountAllocations[a.id];
-      const realCap = effectiveDailyLimit(
-        alloc?.dailyLimit != null ? { ...a, user_daily_limit: alloc.dailyLimit } : a
-      );
-      const rem = a.remainingToday !== undefined ? Math.min(a.remainingToday, realCap) : realCap;
-      return sum + Math.max(0, rem);
-    }, 0);
-
-    const estimatedDays = totalDaily > 0 ? Math.ceil(totalLeads / totalDaily) : 0;
-    const todaySends = Math.min(totalLeads, todayMax);
-
-    return { totalDaily, todayMax, estimatedDays, todaySends };
-  }, [recipients.length, selectedAccountIds, accounts, accountAllocations]);
+    return {
+      totalDaily: est.totalDailyCapacity,
+      todayMax: est.todayMax,
+      estimatedDays: est.estimatedDays,
+      todaySends: est.todaySends,
+      durationLabel: est.durationLabel,
+      startLabel: est.startLabel,
+      summaryText: est.summaryText,
+      estimateDisclaimer: est.estimateDisclaimer,
+    };
+  }, [recipients, selectedAccountIds, accounts, accountAllocations, startHour, endHour, daysOfWeek, timezone]);
 
   const applyPresetToAccounts = (presetKey: SpeedPresetKey) => {
     const p = SPEED_PRESETS[presetKey];
@@ -1886,18 +1904,27 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                       <span>Live Campaign Schedule Estimate</span>
                     </div>
                     <p className="text-fg leading-relaxed">
-                      At this rate, sending to <strong>{recipients.length}</strong> leads will take approximately{" "}
-                      <strong>{allocationSummary.estimatedDays} {allocationSummary.estimatedDays === 1 ? "day" : "days"}</strong>.{" "}
-                      Available capacity today across selected inboxes: <strong>{allocationSummary.todayMax}</strong>{" "}
-                      (sending <strong>{allocationSummary.todaySends}</strong> today).
+                      {allocationSummary.summaryText || (
+                        <>
+                          At this rate, sending to <strong>{recipients.length}</strong> leads will take{" "}
+                          <strong>{allocationSummary.durationLabel}</strong> (sending{" "}
+                          <strong>{allocationSummary.todaySends}</strong> today).
+                        </>
+                      )}{" "}
+                      <span className="text-muted">
+                        Available capacity today: <strong>{allocationSummary.todayMax}</strong>.
+                      </span>
                     </p>
+                    <p className="text-[11px] text-muted">{allocationSummary.estimateDisclaimer}</p>
                   </div>
 
                   <div className="text-right shrink-0">
                     <div className="text-lg font-bold font-mono text-fg">
-                      ~{allocationSummary.totalDaily} / day
+                      {allocationSummary.durationLabel}
                     </div>
-                    <span className="text-[11px] text-muted">Across selected inboxes</span>
+                    <span className="text-[11px] text-muted">
+                      ~{allocationSummary.totalDaily} / day max capacity
+                    </span>
                   </div>
                 </div>
 
@@ -1905,9 +1932,19 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                   <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300">
                     <AlertTriangle size={14} className="shrink-0 mt-0.5 text-amber-500" />
                     <span>
-                      Lead volume ({recipients.length}) exceeds today&apos;s available adaptive capacity ({allocationSummary.todayMax}).{" "}
-                      <strong>{allocationSummary.todaySends}</strong> emails will send today and the remaining{" "}
-                      <strong>{recipients.length - allocationSummary.todayMax}</strong> will continue automatically across subsequent days.
+                      {allocationSummary.todaySends === 0 && allocationSummary.startLabel ? (
+                        <>
+                          Today&apos;s sending window is closed — campaign{" "}
+                          <strong>{allocationSummary.startLabel}</strong> and will send{" "}
+                          <strong>{recipients.length}</strong> leads automatically across subsequent windows (estimate).
+                        </>
+                      ) : (
+                        <>
+                          Lead volume ({recipients.length}) exceeds today&apos;s remaining window/capacity ({allocationSummary.todayMax}).{" "}
+                          <strong>{allocationSummary.todaySends}</strong> emails will send today and{" "}
+                          <strong>{Math.max(0, recipients.length - allocationSummary.todaySends)}</strong> will continue in upcoming windows (estimate).
+                        </>
+                      )}
                     </span>
                   </div>
                 )}
@@ -2418,8 +2455,13 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                       Estimated Duration
                     </span>
                     <strong className="text-base text-fg">
-                      ~{allocationSummary.estimatedDays} Days
+                      {allocationSummary.durationLabel}
                     </strong>
+                    {allocationSummary.startLabel && (
+                      <span className="block text-[10px] text-muted mt-0.5">
+                        {allocationSummary.startLabel} (estimate)
+                      </span>
+                    )}
                   </div>
                 </div>
 
