@@ -4,6 +4,7 @@ import { db, scoped } from "@/server/db";
 import { encrypt, last4 } from "@/server/crypto";
 import { apiKeyInputSchema } from "@/server/api-keys/types";
 import { testOpenAiKey } from "@/server/ai/tester";
+import { getConfig } from "@/server/config";
 
 export async function GET() {
   const session = await getSessionUser();
@@ -27,7 +28,15 @@ export async function GET() {
     },
   });
 
-  return NextResponse.json({ data: keys });
+  const systemKey =
+    (await getConfig("OPENAI_API_KEY").catch(() => null))?.trim() ||
+    process.env.OPENAI_API_KEY?.trim() ||
+    "";
+
+  return NextResponse.json({
+    data: keys,
+    hasSystemOpenAiKey: Boolean(systemKey),
+  });
 }
 
 export async function POST(req: NextRequest) {

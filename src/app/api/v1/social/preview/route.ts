@@ -3,6 +3,7 @@ import { getSessionUser } from "@/server/auth/session";
 import { db, scoped } from "@/server/db";
 import { decrypt } from "@/server/crypto";
 import { getUserApiKey } from "@/server/api-keys/service";
+import { getConfig } from "@/server/config";
 import { generateSocialPost } from "@/server/ai/social-generator";
 import { assertTrialActive, isTrialExpiredError } from "@/server/billing/trial";
 import { trialExpiredJsonResponse } from "@/server/billing/trial-response";
@@ -57,17 +58,22 @@ export async function POST(req: NextRequest) {
   }
 
   if (!rawApiKey) {
-    rawApiKey = (await getUserApiKey(session.user.id, "openai")) || process.env.OPENAI_API_KEY;
+    rawApiKey =
+      (await getUserApiKey(session.user.id, "openai")) ||
+      (await getConfig("OPENAI_API_KEY").catch(() => null))?.trim() ||
+      process.env.OPENAI_API_KEY?.trim() ||
+      undefined;
   }
 
   if (!rawApiKey) {
-    // If no key configured, return mock generated content in development
+    // No OpenAI API key configured: return an explicit non-AI sample preview (never fake stock AI imagery)
     return NextResponse.json({
       data: {
-        caption: `🚀 Transform your ${business_category || "business"} today!\n\n${prompt || "Consistency and innovation are the keys to long-term success."}\n\n👉 ${cta_text || "Leave a comment below!"}`,
-        hashtags: ["#Automation", "#Growth", "#BusinessTips", "#LeadReachAI"],
-        imagePrompt: `${business_category || "Modern office"} with sleek lighting, ultra-detailed`,
-        imageUrl: "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=800&q=80",
+        isAiConfigured: false,
+        previewMode: "sample",
+        caption: `Transform your ${business_category || "business"} today!\n\n${prompt || "Share an update with your audience."}\n\n${cta_text || "Learn more by reaching out today."}`,
+        hashtags: ["#BusinessUpdate", "#SmallBusiness", "#Marketing"],
+        imagePrompt: `${business_category || "Business"} visual style: ${image_style || "Photorealistic"}`,
       },
     });
   }
@@ -88,7 +94,13 @@ export async function POST(req: NextRequest) {
       ctaText: cta_text,
     });
 
-    return NextResponse.json({ data: generated });
+    return NextResponse.json({
+      data: {
+        ...generated,
+        isAiConfigured: true,
+        previewMode: "ai",
+      },
+    });
   } catch (err: any) {
     return NextResponse.json({ error: err.message || "Failed to generate preview" }, { status: 500 });
   }
