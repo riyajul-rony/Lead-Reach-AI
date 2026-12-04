@@ -1,9 +1,9 @@
 import Link from "next/link";
-import { Plus, ArrowLeft } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { PlatformCampaignsList } from "@/components/social/platform-campaigns-list";
+import { NewSocialCampaignButton } from "@/components/social/new-social-campaign-button";
 import { requireUser } from "@/server/auth/guards";
 import { PageHeader } from "@/components/ui/page-header";
-import { Button } from "@/components/ui/button";
 
 export default async function PlatformCampaignsPage({
   params,
@@ -29,11 +29,10 @@ export default async function PlatformCampaignsPage({
         title={`${platformName} Campaigns`}
         description={`Active posting schedules and automated content for your ${platformName} accounts.`}
         actions={
-          <Link href={`/app/social/${provider}/new`}>
-            <Button variant="primary" size="sm" icon={<Plus size={14} />}>
-              Create {platformName} Campaign
-            </Button>
-          </Link>
+          <NewSocialCampaignButton
+            href={`/app/social/${provider}/new`}
+            label={`Create ${platformName} Campaign`}
+          />
         }
       />
 
