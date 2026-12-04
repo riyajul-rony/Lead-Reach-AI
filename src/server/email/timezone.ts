@@ -1,7 +1,10 @@
+import { isLocalTimeWithinSendingWindow } from "@/lib/sending-window";
+
 export interface SendingWindowOptions {
   timezone?: string | null;
   startHour?: number | null;
   endHour?: number | null;
+  endMinute?: number | null;
   daysOfWeek?: number[] | null;
 }
 
@@ -95,22 +98,19 @@ export function getLocalTimeParts(
 
 /**
  * Checks whether the current time falls inside the active days and working hours for the target timezone.
+ * Supports endHour = 24 ("End of day" through 23:59:59) and midnight-crossing windows (startHour > endHour).
  */
 export function isWithinSendingWindow(date: Date, options: SendingWindowOptions): boolean {
   const safeTz = normalizeIanaTimezone(options.timezone) || "UTC";
-  const { weekdayNum, hour } = getLocalTimeParts(date, safeTz);
+  const { weekdayNum, hour, minute } = getLocalTimeParts(date, safeTz);
 
-  const activeDays =
-    options.daysOfWeek && options.daysOfWeek.length > 0 ? options.daysOfWeek : [1, 2, 3, 4, 5];
-
-  // Match 1..7 or 0 (0 and 7 both represent Sunday)
-  const isDayAllowed = activeDays.some((d) => d === weekdayNum || (weekdayNum === 7 && d === 0));
-  if (!isDayAllowed) {
-    return false;
-  }
-
-  const start = options.startHour !== undefined && options.startHour !== null ? options.startHour : 9;
-  const end = options.endHour !== undefined && options.endHour !== null ? options.endHour : 18;
-
-  return hour >= start && hour < end;
+  return isLocalTimeWithinSendingWindow({
+    weekdayNum,
+    hour,
+    minute,
+    startHour: options.startHour,
+    endHour: options.endHour,
+    endMinute: options.endMinute,
+    daysOfWeek: options.daysOfWeek,
+  });
 }

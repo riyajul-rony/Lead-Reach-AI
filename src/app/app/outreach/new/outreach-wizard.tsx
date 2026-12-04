@@ -1289,23 +1289,36 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                         className="w-full px-3 py-1.5 text-xs rounded-lg border border-border bg-surface text-fg"
                       />
                     </div>
-                    <div>
-                      <div className="flex items-center gap-1.5 mb-1">
-                        <label className="text-xs font-medium text-fg">
-                          Sending Window (24h local hours)
-                        </label>
-                        <InfoTooltip
-                          title="Business Hours Window"
-                          content="Emails will only be dispatched between these local hours (e.g. 9 to 18 = 09:00–18:00) on active sending days."
-                        />
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <div className="flex items-center gap-1.5">
+                          <label className="text-xs font-medium text-fg">
+                            Sending Window (24h local hours)
+                          </label>
+                          <InfoTooltip
+                            title="Business Hours Window"
+                            content="Emails only send during these local hours. Choose 24 (End of day / midnight) to cover through 23:59 with no gap, or set Start > End (e.g. 22 to 2) for an overnight window."
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setEndHour(24)}
+                          className={`text-[11px] font-medium px-2 py-0.5 rounded border cursor-pointer transition-colors ${
+                            endHour === 24
+                              ? "border-primary bg-primary/10 text-primary"
+                              : "border-border bg-surface text-muted hover:text-fg"
+                          }`}
+                        >
+                          End of day (midnight)
+                        </button>
                       </div>
-                      <div className="flex items-center gap-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
                         <input
                           type="number"
                           min={0}
                           max={23}
                           value={startHour}
-                          onChange={(e) => setStartHour(Number(e.target.value))}
+                          onChange={(e) => setStartHour(Math.min(23, Math.max(0, Number(e.target.value) || 0)))}
                           className="w-16 px-2 py-1.5 rounded-lg border border-border bg-surface text-fg text-center"
                         />
                         <span>to</span>
@@ -1314,13 +1327,19 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                           min={1}
                           max={24}
                           value={endHour}
-                          onChange={(e) => setEndHour(Number(e.target.value))}
+                          onChange={(e) => setEndHour(Math.min(24, Math.max(1, Number(e.target.value) || 1)))}
                           className="w-16 px-2 py-1.5 rounded-lg border border-border bg-surface text-fg text-center"
                         />
                         <span className="text-[11px] text-muted">
-                          ({String(startHour).padStart(2, "0")}:00–{String(endHour).padStart(2, "0")}:00)
+                          ({String(startHour).padStart(2, "0")}:00–
+                          {endHour >= 24 ? "End of day (midnight)" : `${String(endHour).padStart(2, "0")}:00`})
                         </span>
                       </div>
+                      {startHour > endHour && (
+                        <p className="text-[11px] text-primary">
+                          Overnight window: starts at {String(startHour).padStart(2, "0")}:00 on selected days and continues past midnight until {String(endHour).padStart(2, "0")}:00.
+                        </p>
+                      )}
                     </div>
                   </div>
 
