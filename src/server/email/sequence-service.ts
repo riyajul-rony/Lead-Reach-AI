@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/server/db";
+import { activeCampaignWhere } from "@/server/email/campaign-filters";
 import { logger } from "@/server/logger";
 import { decrypt } from "@/server/crypto";
 import { queueEmailSend } from "@/server/queues";
@@ -86,7 +87,7 @@ const CAMPAIGN_STEP_SELECT = {
 export async function getCampaignSequence(campaignId: string) {
   const [campaign, steps] = await Promise.all([
     db.outreach_campaigns.findFirst({
-      where: { id: campaignId },
+      where: activeCampaignWhere({ id: campaignId }),
       select: {
         id: true,
         name: true,
@@ -130,7 +131,7 @@ export async function saveCampaignSequence(
   }
 
   const campaign = await db.outreach_campaigns.findFirst({
-    where: { id: campaignId, user_id: userId },
+    where: activeCampaignWhere({ id: campaignId, user_id: userId }),
     select: { id: true, name: true, user_id: true, source_ref: true } satisfies Prisma.outreach_campaignsSelect,
   });
 
@@ -304,10 +305,10 @@ export async function sendSingleRecipientFollowup(
   }
 
   const campaign = await db.outreach_campaigns.findFirst({
-    where: { id: recipient.campaign_id },
+    where: activeCampaignWhere({ id: recipient.campaign_id }),
   });
 
-  if (!campaign || campaign.status !== "running") {
+  if (!campaign || campaign.deleted_at || campaign.status !== "running") {
     return { skipped: true, reason: "Campaign is not running" };
   }
 
@@ -807,7 +808,7 @@ export async function dispatchDueFollowups(
   blockedCampaignIds: string[];
 }> {
   const runningCampaigns = await db.outreach_campaigns.findMany({
-    where: { status: "running" },
+    where: activeCampaignWhere({ status: "running" }),
   });
   const pausedUsers = await getPausedUserIdsSet();
   const trialExpiredUsers = await getTrialExpiredUserIdsSet(now);

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/server/auth/session";
 import { db } from "@/server/db";
+import { activeCampaignWhere } from "@/server/email/campaign-filters";
 import { queueEmailDispatch } from "@/server/queues";
 import { assertTrialActive, isTrialExpiredError } from "@/server/billing/trial";
 import { trialExpiredJsonResponse } from "@/server/billing/trial-response";
@@ -32,7 +33,7 @@ export async function POST(
   let campaign: any = null;
   try {
     campaign = await db.outreach_campaigns.findFirst({
-      where: { id, user_id: session.user.id },
+      where: activeCampaignWhere({ id, user_id: session.user.id }),
     });
   } catch (err) {
     if (isPrismaInvalidUuidError(err)) {

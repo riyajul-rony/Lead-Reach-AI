@@ -572,20 +572,33 @@ class LocalDevMockDb {
 
   outreach_campaigns = {
     findMany: async ({ where }: any = {}) => {
-      return localDevStore.getOutreachCampaigns(
-        (c) => (!where?.user_id || c.user_id === where.user_id) && (!where?.status || c.status === where.status)
-      );
+      return localDevStore.getOutreachCampaigns((c) => {
+        if (where?.user_id && c.user_id !== where.user_id) return false;
+        if (where?.status) {
+          if (where.status?.in && Array.isArray(where.status.in)) {
+            if (!where.status.in.includes(c.status)) return false;
+          } else if (c.status !== where.status) {
+            return false;
+          }
+        }
+        if (where?.deleted_at === null && c.deleted_at != null) return false;
+        return true;
+      });
     },
     findFirst: async ({ where }: any = {}) => {
-      return localDevStore.findOutreachCampaign(
-        (c) => (!where?.user_id || c.user_id === where.user_id) && (!where?.id || c.id === where.id)
-      );
+      return localDevStore.findOutreachCampaign((c) => {
+        if (where?.user_id && c.user_id !== where.user_id) return false;
+        if (where?.id && c.id !== where.id) return false;
+        if (where?.status && c.status !== where.status) return false;
+        if (where?.deleted_at === null && c.deleted_at != null) return false;
+        return true;
+      });
     },
     findUnique: async ({ where }: any = {}) => {
       return localDevStore.findOutreachCampaign((c) => c.id === where.id);
     },
     create: async ({ data }: any) => {
-      return localDevStore.saveOutreachCampaign(data);
+      return localDevStore.saveOutreachCampaign({ deleted_at: null, ...data });
     },
     update: async ({ where, data }: any) => {
       const existing = localDevStore.findOutreachCampaign((c) => c.id === where.id);
@@ -608,14 +621,30 @@ class LocalDevMockDb {
       return localDevStore.deleteWhere("outreach_campaigns", (c) => !where?.user_id || c.user_id === where.user_id);
     },
     updateMany: async ({ where, data }: any = {}) => {
-      const items = localDevStore.getOutreachCampaigns((c) => (!where?.user_id || c.user_id === where.user_id) && (!where?.status || c.status === where.status));
+      const items = localDevStore.getOutreachCampaigns((c) => {
+        if (where?.user_id && c.user_id !== where.user_id) return false;
+        if (where?.status && c.status !== where.status) return false;
+        if (where?.deleted_at === null && c.deleted_at != null) return false;
+        return true;
+      });
       for (const item of items) {
         localDevStore.saveOutreachCampaign({ ...item, ...data });
       }
       return { count: items.length };
     },
     count: async ({ where }: any = {}) => {
-      return localDevStore.getOutreachCampaigns(where?.user_id ? (c) => c.user_id === where.user_id : undefined).length;
+      return localDevStore.getOutreachCampaigns((c) => {
+        if (where?.user_id && c.user_id !== where.user_id) return false;
+        if (where?.status) {
+          if (where.status?.in && Array.isArray(where.status.in)) {
+            if (!where.status.in.includes(c.status)) return false;
+          } else if (c.status !== where.status) {
+            return false;
+          }
+        }
+        if (where?.deleted_at === null && c.deleted_at != null) return false;
+        return true;
+      }).length;
     },
   };
 
