@@ -2692,6 +2692,20 @@ export function OutreachWizard({ trialExpired = false }: { trialExpired?: boolea
                         </div>
                       );
                     })()}
+
+                    {deliverability.infos.length > 0 && (
+                      <div className="space-y-1.5">
+                        {deliverability.infos.map((info) => (
+                          <div
+                            key={info.code + info.title}
+                            className="rounded-lg border border-border bg-bgSubtle px-3 py-2 text-muted"
+                          >
+                            <div className="font-semibold text-fg">{info.title}</div>
+                            <div className="text-[11px]">{info.message}</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 );
               })()}
