@@ -24,6 +24,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatSendingScheduleSummary } from "@/lib/sending-window";
+import { summarizeSendingInterval } from "@/lib/sending-interval";
 
 export interface CampaignDetail {
   campaign: any;
@@ -409,7 +410,11 @@ export function CampaignDetailClient({
                 daysOfWeek: campaign.days_of_week,
               })}
             </strong>{" "}
-            &bull; Jitter: {campaign.jitter_min_sec || 60}s - {campaign.jitter_max_sec || 180}s
+            &bull; Interval:{" "}
+            {summarizeSendingInterval(senderAccounts || [], {
+              jitter_min_sec: campaign.jitter_min_sec,
+              jitter_max_sec: campaign.jitter_max_sec,
+            }).displayText}
           </span>
         </div>
 

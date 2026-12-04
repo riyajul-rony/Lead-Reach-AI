@@ -1,11 +1,12 @@
-export interface SendJitterBounds {
-  minSeconds: number;
-  maxSeconds: number;
-}
+import {
+  DEFAULT_JITTER_MAX_SECONDS,
+  DEFAULT_JITTER_MIN_SECONDS,
+  MIN_ALLOWED_INTERVAL_SECONDS,
+  resolveIntervalBoundsSeconds,
+  type SendJitterBounds,
+} from "@/lib/sending-interval";
 
-const DEFAULT_JITTER_MIN_SECONDS = 120;
-const DEFAULT_JITTER_MAX_SECONDS = 300;
-const MIN_ALLOWED_JITTER_SECONDS = 30;
+export type { SendJitterBounds };
 
 function parsePositiveIntEnv(name: string): number | null {
   const raw = process.env[name];
@@ -23,7 +24,7 @@ export function getDefaultSendJitterBounds(): SendJitterBounds {
   const envMax = parsePositiveIntEnv("SEND_JITTER_MAX_SECONDS");
 
   const minSeconds = Math.max(
-    MIN_ALLOWED_JITTER_SECONDS,
+    MIN_ALLOWED_INTERVAL_SECONDS,
     envMin ?? DEFAULT_JITTER_MIN_SECONDS
   );
   const maxSeconds = Math.max(
@@ -36,8 +37,8 @@ export function getDefaultSendJitterBounds(): SendJitterBounds {
 
 /**
  * Resolves effective jitter bounds [minSeconds, maxSeconds] for a sending account,
- * prioritizing explicit env overrides when configured, then account overrides,
- * then campaign defaults, and falling back to 120–300s.
+ * prioritizing explicit env overrides when configured, then account overrides
+ * from the shared interval model, then campaign defaults, and falling back to 120–300s.
  */
 export function resolveAccountJitterBounds(
   account?: {
@@ -54,34 +55,9 @@ export function resolveAccountJitterBounds(
   const hasEnvMin = parsePositiveIntEnv("SEND_JITTER_MIN_SECONDS") !== null;
   const hasEnvMax = parsePositiveIntEnv("SEND_JITTER_MAX_SECONDS") !== null;
 
-  const accountMin =
-    account?.min_gap_seconds && account.min_gap_seconds > 0
-      ? account.min_gap_seconds
-      : account?.gap_seconds && account.gap_seconds > 0
-        ? account.gap_seconds
-        : null;
-  const accountMax =
-    account?.max_gap_seconds && account.max_gap_seconds > 0
-      ? account.max_gap_seconds
-      : null;
-
-  const minSeconds = Math.max(
-    MIN_ALLOWED_JITTER_SECONDS,
-    Math.floor(
-      hasEnvMin
-        ? defaults.minSeconds
-        : (accountMin ?? campaign?.jitter_min_sec ?? defaults.minSeconds)
-    )
-  );
-
-  const maxSeconds = Math.max(
-    minSeconds,
-    Math.floor(
-      hasEnvMax
-        ? defaults.maxSeconds
-        : (accountMax ?? campaign?.jitter_max_sec ?? Math.max(minSeconds, defaults.maxSeconds))
-    )
-  );
+  const base = resolveIntervalBoundsSeconds(account, campaign, defaults);
+  const minSeconds = hasEnvMin ? defaults.minSeconds : base.minSeconds;
+  const maxSeconds = Math.max(minSeconds, hasEnvMax ? defaults.maxSeconds : base.maxSeconds);
 
   return { minSeconds, maxSeconds };
 }
