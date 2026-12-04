@@ -7,13 +7,12 @@ import { getCampaignFollowUpBlockStatus } from "@/server/email/account-service";
 import { loadExplicitCampaignSenderAccounts } from "@/server/email/dispatch-diagnostics";
 import { FollowupEditor, FollowupStep } from "./followup-editor";
 import { PageHeader } from "@/components/ui/page-header";
+import { isPrismaInvalidUuidError, shouldRejectInvalidUuid } from "@/lib/route-id";
 
 export const metadata = {
   title: "Followup Sequence Builder — Lead Reach AI",
   description: "Automated multi-step followup email sequence with stop-on-reply.",
 };
-
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export default async function FollowupSequenceBuilderPage({
   params,
@@ -23,19 +22,27 @@ export default async function FollowupSequenceBuilderPage({
   const { campaignId } = await params;
   const user = await requireUser();
 
-  if (!UUID_REGEX.test(campaignId)) {
+  if (shouldRejectInvalidUuid(campaignId)) {
     notFound();
   }
 
-  const campaign = await db.outreach_campaigns.findFirst({
-    where: { id: campaignId, user_id: user.id },
-    select: {
-      id: true,
-      name: true,
-      user_id: true,
-      source_ref: true,
-    } satisfies Prisma.outreach_campaignsSelect,
-  });
+  let campaign: any = null;
+  try {
+    campaign = await db.outreach_campaigns.findFirst({
+      where: { id: campaignId, user_id: user.id },
+      select: {
+        id: true,
+        name: true,
+        user_id: true,
+        source_ref: true,
+      } satisfies Prisma.outreach_campaignsSelect,
+    });
+  } catch (err) {
+    if (isPrismaInvalidUuidError(err)) {
+      notFound();
+    }
+    throw err;
+  }
 
   if (!campaign) {
     notFound();

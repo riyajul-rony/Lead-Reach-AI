@@ -1,21 +1,39 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useTransition } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { AlertTriangle, RotateCcw, Home } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { executeBoundaryRetry, extractErrorDigest } from "@/lib/error-recovery";
 
 export default function GlobalError({
   error,
+  retry,
   reset,
 }: {
   error: Error & { digest?: string };
-  reset: () => void;
+  retry?: () => void;
+  reset?: () => void;
 }) {
+  const router = useRouter();
+  const [isPending, startTransition] = useTransition();
+  const digest = extractErrorDigest(error);
+
   useEffect(() => {
-    // Log client error to console
-    console.error("[Lead Reach AI Error Boundary]", error);
-  }, [error]);
+    // Log sanitized client digest reference without leaking stack/secrets
+    console.error("[Lead Reach AI Error Boundary]", digest ? { digest } : error);
+  }, [error, digest]);
+
+  const handleRetry = () => {
+    startTransition(() => {
+      executeBoundaryRetry({
+        retry,
+        reset,
+        routerRefresh: () => router.refresh(),
+      });
+    });
+  };
 
   return (
     <div className="min-h-screen bg-bg text-fg flex flex-col items-center justify-center p-6 text-center">
@@ -34,21 +52,24 @@ export default function GlobalError({
           <p className="text-xs sm:text-sm text-muted leading-relaxed">
             An unexpected error occurred while rendering this page. Our team has been notified.
           </p>
-          {error?.digest && (
+          {digest && (
             <p className="text-[11px] font-mono text-muted">
-              Error Digest: {error.digest}
+              Error Digest: {digest}
             </p>
           )}
         </div>
 
         <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
           <Button
-            onClick={() => reset()}
+            type="button"
+            onClick={handleRetry}
+            disabled={isPending}
             variant="primary"
             size="sm"
             className="w-full sm:w-auto inline-flex items-center gap-1.5"
           >
-            <RotateCcw size={14} /> Try Again
+            <RotateCcw size={14} className={isPending ? "animate-spin" : ""} />{" "}
+            {isPending ? "Retrying..." : "Try Again"}
           </Button>
           <Link href="/app/dashboard" className="w-full sm:w-auto">
             <Button variant="secondary" size="sm" className="w-full inline-flex items-center gap-1.5">

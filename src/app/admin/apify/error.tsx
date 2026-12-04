@@ -1,20 +1,37 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useTransition } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { AlertTriangle, RotateCcw, ArrowLeft, Bug } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { executeBoundaryRetry } from "@/lib/error-recovery";
 
 export default function AdminApifyError({
   error,
+  retry,
   reset,
 }: {
   error: Error & { digest?: string };
-  reset: () => void;
+  retry?: () => void;
+  reset?: () => void;
 }) {
+  const router = useRouter();
+  const [isPending, startTransition] = useTransition();
+
   useEffect(() => {
     console.error("[Admin Apify Error Boundary]", error);
   }, [error]);
+
+  const handleRetry = () => {
+    startTransition(() => {
+      executeBoundaryRetry({
+        retry,
+        reset,
+        routerRefresh: () => router.refresh(),
+      });
+    });
+  };
 
   return (
     <div className="space-y-6 pb-16">
@@ -62,8 +79,8 @@ export default function AdminApifyError({
         )}
 
         <div className="flex items-center gap-3 pt-2">
-          <Button onClick={() => reset()} variant="primary" size="sm" className="inline-flex items-center gap-1.5">
-            <RotateCcw size={14} /> Try Again
+          <Button type="button" onClick={handleRetry} disabled={isPending} variant="primary" size="sm" className="inline-flex items-center gap-1.5">
+            <RotateCcw size={14} className={isPending ? "animate-spin" : ""} /> {isPending ? "Retrying..." : "Try Again"}
           </Button>
           <Button
             onClick={() => window.location.reload()}

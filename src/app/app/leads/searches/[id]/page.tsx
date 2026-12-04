@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { db } from "@/server/db";
 import { requireUser } from "@/server/auth/guards";
+import { isPrismaInvalidUuidError, shouldRejectInvalidUuid } from "@/lib/route-id";
 import { BatchEnrichButton, SingleLeadEnrichButton } from "@/components/leads/lead-enrichment-actions";
 import { PastSearchExportButton } from "@/components/leads/past-search-export-button";
 import { Pagination } from "@/components/pagination";
@@ -32,47 +33,61 @@ export default async function SearchRunDetailPage({
   const user = await requireUser();
   const userId = user.id;
 
+  if (shouldRejectInvalidUuid(id)) {
+    notFound();
+  }
+
   const sp = searchParams ? await searchParams : {};
   const currentPage = Math.max(1, parseInt(sp.page || "1", 10));
   const pageSize = 50;
   const skip = (currentPage - 1) * pageSize;
 
-  const [search, totalLeadsCount, leads] = await Promise.all([
-    db.lead_searches.findFirst({
-      where: { id, user_id: userId },
-    }),
-    db.leads.count({
-      where: { search_id: id, user_id: userId },
-    }),
-    db.leads.findMany({
-      where: { search_id: id, user_id: userId },
-      take: pageSize,
-      skip,
-      orderBy: { collected_at: "desc" },
-      select: {
-        id: true,
-        company_name: true,
-        email: true,
-        email_type: true,
-        email_status: true,
-        email_source: true,
-        additional_emails: true,
-        phone: true,
-        phone_raw: true,
-        website: true,
-        rating: true,
-        reviews_count: true,
-        city: true,
-        address: true,
-        source: true,
-        facebook_url: true,
-        instagram_url: true,
-        linkedin_url: true,
-        extra: true,
-        collected_at: true,
-      },
-    }),
-  ]);
+  let search: any = null;
+  let totalLeadsCount = 0;
+  let leads: any[] = [];
+  try {
+    [search, totalLeadsCount, leads] = await Promise.all([
+      db.lead_searches.findFirst({
+        where: { id, user_id: userId },
+      }),
+      db.leads.count({
+        where: { search_id: id, user_id: userId },
+      }),
+      db.leads.findMany({
+        where: { search_id: id, user_id: userId },
+        take: pageSize,
+        skip,
+        orderBy: { collected_at: "desc" },
+        select: {
+          id: true,
+          company_name: true,
+          email: true,
+          email_type: true,
+          email_status: true,
+          email_source: true,
+          additional_emails: true,
+          phone: true,
+          phone_raw: true,
+          website: true,
+          rating: true,
+          reviews_count: true,
+          city: true,
+          address: true,
+          source: true,
+          facebook_url: true,
+          instagram_url: true,
+          linkedin_url: true,
+          extra: true,
+          collected_at: true,
+        },
+      }),
+    ]);
+  } catch (err) {
+    if (isPrismaInvalidUuidError(err)) {
+      notFound();
+    }
+    throw err;
+  }
 
   if (!search) {
     notFound();

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/server/auth/session";
 import {
+  CampaignNotFoundError,
   getCampaignDetails,
   updateCampaignStatus,
   deleteCampaign,
@@ -53,6 +54,9 @@ export async function PATCH(
     const updated = await updateCampaignStatus(session.user.id, id, body.status);
     return NextResponse.json({ data: updated });
   } catch (err: unknown) {
+    if (err instanceof CampaignNotFoundError) {
+      return NextResponse.json({ error: err.message }, { status: 404 });
+    }
     if (isTrialExpiredError(err)) {
       return trialExpiredJsonResponse(err);
     }
@@ -77,6 +81,9 @@ export async function PATCH(
       );
     }
     const msg = err instanceof Error ? err.message : "Failed to update campaign";
+    if (msg === "Campaign not found") {
+      return NextResponse.json({ error: msg }, { status: 404 });
+    }
     return NextResponse.json({ error: msg }, { status: 400 });
   }
 }
@@ -95,7 +102,13 @@ export async function DELETE(
     await deleteCampaign(session.user.id, id);
     return NextResponse.json({ success: true });
   } catch (err: unknown) {
+    if (err instanceof CampaignNotFoundError) {
+      return NextResponse.json({ error: err.message }, { status: 404 });
+    }
     const msg = err instanceof Error ? err.message : "Failed to delete campaign";
+    if (msg === "Campaign not found") {
+      return NextResponse.json({ error: msg }, { status: 404 });
+    }
     return NextResponse.json({ error: msg }, { status: 400 });
   }
 }

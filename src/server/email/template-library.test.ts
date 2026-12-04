@@ -201,11 +201,11 @@ describe("Prompt 12 — Workspace Outreach Template Library", () => {
       user: { id: userB, email: `${userB}@test.io`, role: "user" },
     });
 
-    // User B cannot list User A's workspace
+    // User B cannot list User A's workspace (returns 404, never leaks existence)
     const listB = await listRouteGet(
       new NextRequest(`http://localhost:3000/api/v1/outreach/templates?workspaceId=${wsAId}`)
     );
-    expect(listB.status).toBe(403);
+    expect(listB.status).toBe(404);
 
     // User B cannot create into User A's workspace
     const createBIntoA = await listRoutePost(
@@ -220,7 +220,7 @@ describe("Prompt 12 — Workspace Outreach Template Library", () => {
         }),
       })
     );
-    expect(createBIntoA.status).toBe(403);
+    expect(createBIntoA.status).toBe(404);
 
     // User B cannot GET, PATCH, DELETE, or duplicate User A's template
     expect(
@@ -230,7 +230,7 @@ describe("Prompt 12 — Workspace Outreach Template Library", () => {
           { params: Promise.resolve({ id: tplId }) }
         )
       ).status
-    ).toBe(403);
+    ).toBe(404);
 
     expect(
       (
@@ -243,7 +243,7 @@ describe("Prompt 12 — Workspace Outreach Template Library", () => {
           { params: Promise.resolve({ id: tplId }) }
         )
       ).status
-    ).toBe(403);
+    ).toBe(404);
 
     expect(
       (
@@ -254,7 +254,7 @@ describe("Prompt 12 — Workspace Outreach Template Library", () => {
           { params: Promise.resolve({ id: tplId }) }
         )
       ).status
-    ).toBe(403);
+    ).toBe(404);
 
     expect(
       (
@@ -265,9 +265,9 @@ describe("Prompt 12 — Workspace Outreach Template Library", () => {
           { params: Promise.resolve({ id: tplId }) }
         )
       ).status
-    ).toBe(403);
+    ).toBe(404);
 
-    // Passing own workspace B while trying to access template in A also blocked
+    // Passing own workspace B while trying to access template in A also returns 404
     expect(
       (
         await detailRouteGet(
@@ -275,6 +275,6 @@ describe("Prompt 12 — Workspace Outreach Template Library", () => {
           { params: Promise.resolve({ id: tplId }) }
         )
       ).status
-    ).toBe(403);
+    ).toBe(404);
   });
 });

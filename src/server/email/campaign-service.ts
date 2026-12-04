@@ -22,6 +22,15 @@ import {
   getCampaignVariantStats,
 } from "@/server/email/variant-service";
 import { extractPersonFirstName, normalizePersonName } from "@/lib/person-name";
+import { isPrismaInvalidUuidError, shouldRejectInvalidUuid } from "@/lib/route-id";
+
+export class CampaignNotFoundError extends Error {
+  status = 404;
+  constructor(message = "Campaign not found") {
+    super(message);
+    this.name = "CampaignNotFoundError";
+  }
+}
 
 export interface RecipientInput {
   email: string;
@@ -425,9 +434,19 @@ export async function createOutreachCampaign(userId: string, input: CreateCampai
 }
 
 export async function getCampaignDetails(userId: string, campaignId: string) {
-  const campaign = await db.outreach_campaigns.findFirst({
-    where: { id: campaignId, user_id: userId },
-  });
+  if (shouldRejectInvalidUuid(campaignId)) {
+    return null;
+  }
+
+  let campaign: any = null;
+  try {
+    campaign = await db.outreach_campaigns.findFirst({
+      where: { id: campaignId, user_id: userId },
+    });
+  } catch (err) {
+    if (isPrismaInvalidUuidError(err)) return null;
+    throw err;
+  }
 
   if (!campaign) return null;
 
@@ -675,12 +694,22 @@ export async function updateCampaignStatus(
   campaignId: string,
   status: "draft" | "running" | "paused" | "completed" | "cancelled"
 ) {
-  const campaign = await db.outreach_campaigns.findFirst({
-    where: { id: campaignId, user_id: userId },
-  });
+  if (shouldRejectInvalidUuid(campaignId)) {
+    throw new CampaignNotFoundError();
+  }
+
+  let campaign: any = null;
+  try {
+    campaign = await db.outreach_campaigns.findFirst({
+      where: { id: campaignId, user_id: userId },
+    });
+  } catch (err) {
+    if (isPrismaInvalidUuidError(err)) throw new CampaignNotFoundError();
+    throw err;
+  }
 
   if (!campaign) {
-    throw new Error("Campaign not found");
+    throw new CampaignNotFoundError();
   }
 
   if (status === "running" && campaign.status !== "running") {
@@ -722,12 +751,22 @@ export async function updateCampaignStatus(
 }
 
 export async function deleteCampaign(userId: string, campaignId: string) {
-  const campaign = await db.outreach_campaigns.findFirst({
-    where: { id: campaignId, user_id: userId },
-  });
+  if (shouldRejectInvalidUuid(campaignId)) {
+    throw new CampaignNotFoundError();
+  }
+
+  let campaign: any = null;
+  try {
+    campaign = await db.outreach_campaigns.findFirst({
+      where: { id: campaignId, user_id: userId },
+    });
+  } catch (err) {
+    if (isPrismaInvalidUuidError(err)) throw new CampaignNotFoundError();
+    throw err;
+  }
 
   if (!campaign) {
-    throw new Error("Campaign not found");
+    throw new CampaignNotFoundError();
   }
 
   await db.outreach_campaigns.delete({

@@ -10,11 +10,8 @@ import {
 } from "@/server/email/template-library-service";
 
 function handleTemplateRouteError(err: any, fallbackMessage: string) {
-  if (err instanceof TemplateWorkspaceForbiddenError) {
-    return NextResponse.json({ error: err.message }, { status: 403 });
-  }
-  if (err instanceof TemplateNotFoundError) {
-    return NextResponse.json({ error: err.message }, { status: 404 });
+  if (err instanceof TemplateNotFoundError || err instanceof TemplateWorkspaceForbiddenError) {
+    return NextResponse.json({ error: "Template not found." }, { status: 404 });
   }
   return NextResponse.json({ error: err?.message || fallbackMessage }, { status: 500 });
 }
