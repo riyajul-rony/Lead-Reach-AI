@@ -21,11 +21,53 @@ interface GoogleSheetImporterProps {
   isProcessing?: boolean;
 }
 
-interface GoogleSheetFile {
-  id: string;
-  name: string;
-  modifiedTime?: string;
-  webViewLink?: string;
+interface GoogleSheetsConnState {
+  connected: boolean;
+  sheetsReady: boolean;
+  hasSheetsScope: boolean;
+  needsReconnect: boolean;
+  email?: string;
+  reason?: string;
+  purposeNote?: string;
+  clientConfigured?: boolean;
+  pickerConfigured?: boolean;
+}
+
+declare global {
+  interface Window {
+    gapi?: any;
+    google?: any;
+  }
+}
+
+async function loadGooglePickerScript(): Promise<void> {
+  if (typeof window === "undefined") throw new Error("Google Picker only runs in the browser");
+  if (window.google?.picker) return;
+  await new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>('script[src="https://apis.google.com/js/api.js"]');
+    if (existing) {
+      if (window.gapi) {
+        window.gapi.load("picker", { callback: () => resolve(), onerror: () => reject(new Error("Failed to load Google Picker")) });
+        return;
+      }
+      existing.addEventListener("load", () => {
+        window.gapi?.load("picker", { callback: () => resolve(), onerror: () => reject(new Error("Failed to load Google Picker")) });
+      });
+      existing.addEventListener("error", () => reject(new Error("Failed to load Google API script")));
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = "https://apis.google.com/js/api.js";
+    script.async = true;
+    script.onload = () => {
+      window.gapi?.load("picker", {
+        callback: () => resolve(),
+        onerror: () => reject(new Error("Failed to initialize Google Picker")),
+      });
+    };
+    script.onerror = () => reject(new Error("Failed to load Google Picker script"));
+    document.head.appendChild(script);
+  });
 }
 
 function autoDetectMapping(headers: string[]): ColumnMappingState {
@@ -67,13 +109,12 @@ function autoDetectMapping(headers: string[]): ColumnMappingState {
 }
 
 export function GoogleSheetImporter({ onValidated, isProcessing }: GoogleSheetImporterProps) {
-  const [loadingFiles, setLoadingFiles] = useState(true);
-  const [connected, setConnected] = useState(false);
-  const [googleEmail, setGoogleEmail] = useState<string | null>(null);
-  const [files, setFiles] = useState<GoogleSheetFile[]>([]);
+  const [loadingStatus, setLoadingStatus] = useState(true);
+  const [connState, setConnState] = useState<GoogleSheetsConnState | null>(null);
+  const [pickingSheet, setPickingSheet] = useState(false);
   const [selectedSheetId, setSelectedSheetId] = useState("");
+  const [selectedSheetName, setSelectedSheetName] = useState("");
   const [customUrlOrId, setCustomUrlOrId] = useState("");
-  const [useCustomUrl, setUseCustomUrl] = useState(false);
 
   // Sheet Data
   const [readingSheet, setReadingSheet] = useState(false);
@@ -95,33 +136,78 @@ export function GoogleSheetImporter({ onValidated, isProcessing }: GoogleSheetIm
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    fetchGoogleFiles();
+    fetchConnectionState();
   }, []);
 
-  const fetchGoogleFiles = async () => {
-    setLoadingFiles(true);
+  const fetchConnectionState = async () => {
+    setLoadingStatus(true);
     setErrorMsg(null);
     try {
-      const res = await fetch("/api/v1/integrations/google-sheets/files");
+      const res = await fetch("/api/v1/auth/google/status");
       const json = await res.json();
-      if (res.ok && json.data) {
-        setConnected(Boolean(json.data.connected));
-        setGoogleEmail(json.data.email || null);
-        setFiles(json.data.files || []);
-        if (json.data.files?.length > 0) {
-          setSelectedSheetId(json.data.files[0].id);
-        }
+      if (!res.ok) {
+        throw new Error(json?.error || "Failed to check Google Sheets connection.");
       }
-    } catch {
-      setErrorMsg("Failed to check Google Sheets connection status.");
+      if (json.data) {
+        setConnState(json.data);
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Failed to check Google Sheets connection status.");
     } finally {
-      setLoadingFiles(false);
+      setLoadingStatus(false);
     }
   };
 
-  const handleReadSheet = async (targetId: string, tabName?: string) => {
+  const handleOpenPicker = async () => {
+    if (!connState?.pickerConfigured) return;
+    setPickingSheet(true);
+    setErrorMsg(null);
+    try {
+      const tokenRes = await fetch("/api/v1/integrations/google-sheets/picker-token");
+      const tokenJson = await tokenRes.json();
+      if (!tokenRes.ok || !tokenJson.data?.accessToken) {
+        throw new Error(tokenJson?.error || "Could not initialize Google Picker.");
+      }
+      const { accessToken, pickerApiKey, cloudProjectNumber } = tokenJson.data;
+      await loadGooglePickerScript();
+      const googlePicker = window.google?.picker;
+      if (!googlePicker) {
+        throw new Error("Google Picker library failed to load.");
+      }
+
+      const docsView = new googlePicker.DocsView(googlePicker.ViewId.SPREADSHEETS)
+        .setIncludeFolders(true)
+        .setSelectFolderEnabled(false);
+
+      const picker = new googlePicker.PickerBuilder()
+        .addView(docsView)
+        .setOAuthToken(accessToken)
+        .setDeveloperKey(pickerApiKey)
+        .setAppId(cloudProjectNumber)
+        .setCallback((data: any) => {
+          if (data.action === googlePicker.Action.PICKED && data.docs?.[0]) {
+            const doc = data.docs[0];
+            setSelectedSheetId(doc.id);
+            setSelectedSheetName(doc.name || "");
+            setCustomUrlOrId(doc.url || doc.id);
+            handleReadSheet(doc.id, undefined, doc.name);
+          }
+          if (data.action === googlePicker.Action.PICKED || data.action === googlePicker.Action.CANCEL) {
+            setPickingSheet(false);
+          }
+        })
+        .build();
+
+      picker.setVisible(true);
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Unable to open Google Picker.");
+      setPickingSheet(false);
+    }
+  };
+
+  const handleReadSheet = async (targetId: string, tabName?: string, explicitName?: string) => {
     if (!targetId) {
-      setErrorMsg("Please select or enter a Google Sheet.");
+      setErrorMsg("Please select a spreadsheet with Google Picker or paste its Google Sheet URL/ID.");
       return;
     }
 
@@ -141,11 +227,16 @@ export function GoogleSheetImporter({ onValidated, isProcessing }: GoogleSheetIm
 
       const json = await res.json();
       if (!res.ok) {
+        if (json?.needsReconnect) {
+          setConnState((prev) =>
+            prev ? { ...prev, sheetsReady: false, needsReconnect: true, reason: json.error } : prev
+          );
+        }
         throw new Error(json.error || "Failed to read Google Sheet.");
       }
 
-      const selectedFile = files.find((f) => f.id === targetId);
-      const title = selectedFile?.name || "Google Sheet " + targetId.slice(0, 8);
+      const title = explicitName || selectedSheetName || `Google Sheet ${targetId.slice(0, 8)}`;
+      setSelectedSheetId(json.data.spreadsheetId || targetId);
       setSheetTitle(title);
 
       setTabs(json.data.sheets || []);
@@ -210,7 +301,7 @@ export function GoogleSheetImporter({ onValidated, isProcessing }: GoogleSheetIm
     }
   };
 
-  if (loadingFiles) {
+  if (loadingStatus) {
     return (
       <div className="p-8 rounded-2xl bg-surface/30 border border-border text-center text-xs text-muted flex items-center justify-center gap-2">
         <RefreshCw className="w-4 h-4 animate-spin text-brand" />
@@ -219,33 +310,58 @@ export function GoogleSheetImporter({ onValidated, isProcessing }: GoogleSheetIm
     );
   }
 
-  if (!connected) {
+  if (!connState?.sheetsReady) {
+    const connectTitle = connState?.needsReconnect
+      ? "Google Sheets Needs Reconnection"
+      : connState?.connected && !connState.hasSheetsScope
+      ? "Google Sheets Permission Missing"
+      : "Google Sheets Not Connected";
+
     return (
       <div className="p-8 rounded-2xl bg-surface/40 border border-border text-center space-y-3">
         <div className="w-12 h-12 mx-auto rounded-2xl bg-brand/10 text-brand flex items-center justify-center">
           <FileSpreadsheet className="w-6 h-6" />
         </div>
-        <h4 className="text-sm font-semibold">Google Account Not Connected</h4>
-        <p className="text-xs text-muted max-w-sm mx-auto">
-          Connect your Google account to select and import lead spreadsheets directly from your Google Drive.
+        <h4 className="text-sm font-semibold">{connectTitle}</h4>
+        <p className="text-xs text-muted max-w-md mx-auto">
+          {connState?.reason ||
+            "Connect Google Sheets (drive.file permission) to select spreadsheets via Google Picker or paste a sheet created by Lead Reach AI."}
         </p>
-        <div className="pt-2">
+        <p className="text-[11px] text-text-subtle max-w-md mx-auto">
+          Google sign-in is used only for Google Sheets import &amp; export — never for email mailboxes.
+        </p>
+        {errorMsg && (
+          <div className="max-w-md mx-auto p-2.5 rounded-lg bg-danger/10 border border-danger/30 text-xs text-danger">
+            {errorMsg}
+          </div>
+        )}
+        <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
           <a
-            href="/api/v1/auth/google/start?state=outreach_sheets"
+            href="/api/v1/auth/google/start?state=outreach_sheets&returnTo=%2Fapp%2Foutreach%2Fnew"
             className="btn btn-primary text-xs inline-flex items-center gap-2"
           >
             <ExternalLink className="w-3.5 h-3.5" />
-            Connect Google Sheets
+            {connState?.needsReconnect || connState?.connected
+              ? "Reconnect Google Sheets"
+              : "Connect Google Sheets"}
+          </a>
+          <a
+            href="/app/settings/integrations"
+            className="btn btn-secondary text-xs inline-flex items-center gap-1.5"
+          >
+            Open Integrations Settings
           </a>
         </div>
       </div>
     );
   }
 
+  const activeTargetId = customUrlOrId.trim() || selectedSheetId;
+
   return (
     <div className="space-y-4">
       {/* Connected Header */}
-      <div className="p-4 rounded-2xl bg-surface/50 border border-border flex items-center justify-between">
+      <div className="p-4 rounded-2xl bg-surface/50 border border-border flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-accent-green/10 text-accent-green flex items-center justify-center">
             <FileSpreadsheet className="w-5 h-5" />
@@ -256,16 +372,16 @@ export function GoogleSheetImporter({ onValidated, isProcessing }: GoogleSheetIm
               <span className="badge text-[10px] border-accent-green/40 text-accent-green">Active</span>
             </div>
             <div className="text-[11px] text-muted">
-              {googleEmail || "Google Account"} • {files.length} spreadsheet(s) found in Drive
+              {connState.email || "Google Account"} • Scoped via Google Picker (`drive.file`)
             </div>
           </div>
         </div>
         <button
           type="button"
-          onClick={fetchGoogleFiles}
+          onClick={fetchConnectionState}
           className="btn btn-ghost text-xs text-muted hover:text-foreground"
         >
-          <RefreshCw className="w-3.5 h-3.5 mr-1" /> Refresh Sheets
+          <RefreshCw className="w-3.5 h-3.5 mr-1" /> Refresh Status
         </button>
       </div>
 
@@ -276,65 +392,44 @@ export function GoogleSheetImporter({ onValidated, isProcessing }: GoogleSheetIm
         </div>
       )}
 
-      {/* Sheet Selector */}
+      {/* Sheet Picker & Direct URL */}
       <div className="border border-border/80 rounded-2xl p-4 bg-surface/40 space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="text-xs font-semibold text-foreground">Select Spreadsheet</label>
-          <button
-            type="button"
-            onClick={() => setUseCustomUrl(!useCustomUrl)}
-            className="text-[11px] text-brand hover:underline flex items-center gap-1"
-          >
-            <Link2 className="w-3 h-3" />
-            {useCustomUrl ? "Pick from Drive list" : "Paste Sheet URL directly"}
-          </button>
+          {connState.pickerConfigured ? (
+            <button
+              type="button"
+              disabled={pickingSheet}
+              onClick={handleOpenPicker}
+              className="btn btn-secondary text-xs inline-flex items-center gap-1.5"
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              {pickingSheet ? "Opening Google Picker..." : "Pick Sheet from Google Drive"}
+            </button>
+          ) : (
+            <span className="text-[11px] text-amber-400">
+              Google Picker not configured (`NEXT_PUBLIC_GOOGLE_PICKER_API_KEY` / project number missing)
+            </span>
+          )}
         </div>
 
-        {useCustomUrl ? (
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={customUrlOrId}
-              onChange={(e) => setCustomUrlOrId(e.target.value)}
-              placeholder="https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit"
-              className="input flex-1 text-xs"
-            />
-            <button
-              type="button"
-              disabled={readingSheet || !customUrlOrId.trim()}
-              onClick={() => handleReadSheet(customUrlOrId.trim())}
-              className="btn btn-primary text-xs"
-            >
-              {readingSheet ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : "Load Sheet"}
-            </button>
-          </div>
-        ) : (
-          <div className="flex gap-2">
-            <select
-              value={selectedSheetId}
-              onChange={(e) => setSelectedSheetId(e.target.value)}
-              className="input flex-1 text-xs"
-            >
-              {files.length === 0 ? (
-                <option value="">No Google Sheets found in your Drive</option>
-              ) : (
-                files.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.name} {f.modifiedTime ? `(Updated ${new Date(f.modifiedTime).toLocaleDateString()})` : ""}
-                  </option>
-                ))
-              )}
-            </select>
-            <button
-              type="button"
-              disabled={readingSheet || !selectedSheetId}
-              onClick={() => handleReadSheet(selectedSheetId)}
-              className="btn btn-primary text-xs"
-            >
-              {readingSheet ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : "Load Data"}
-            </button>
-          </div>
-        )}
+        <div className="flex gap-2">
+          <input
+            type="text"
+            value={customUrlOrId}
+            onChange={(e) => setCustomUrlOrId(e.target.value)}
+            placeholder="Pick a spreadsheet above or paste Google Sheet URL / ID..."
+            className="input flex-1 text-xs"
+          />
+          <button
+            type="button"
+            disabled={readingSheet || !activeTargetId}
+            onClick={() => handleReadSheet(activeTargetId)}
+            className="btn btn-primary text-xs"
+          >
+            {readingSheet ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : "Load Sheet"}
+          </button>
+        </div>
 
         {/* Tab Selector if multiple tabs */}
         {tabs.length > 1 && (
@@ -347,7 +442,7 @@ export function GoogleSheetImporter({ onValidated, isProcessing }: GoogleSheetIm
                   type="button"
                   onClick={() => {
                     setActiveTab(tab);
-                    handleReadSheet(useCustomUrl ? customUrlOrId.trim() : selectedSheetId, tab);
+                    handleReadSheet(activeTargetId, tab);
                   }}
                   className={`btn text-[11px] py-1 px-2.5 ${
                     activeTab === tab ? "btn-primary" : "btn-ghost"
@@ -381,7 +476,7 @@ export function GoogleSheetImporter({ onValidated, isProcessing }: GoogleSheetIm
                   rows,
                   mapping,
                   sheetTitle,
-                  useCustomUrl ? customUrlOrId.trim() : selectedSheetId
+                  activeTargetId
                 )
               }
               className="btn btn-primary text-xs"
@@ -413,7 +508,7 @@ export function GoogleSheetImporter({ onValidated, isProcessing }: GoogleSheetIm
                       rows,
                       updated,
                       sheetTitle,
-                      useCustomUrl ? customUrlOrId.trim() : selectedSheetId
+                      activeTargetId
                     );
                   }
                 }}
@@ -439,7 +534,7 @@ export function GoogleSheetImporter({ onValidated, isProcessing }: GoogleSheetIm
                     rows,
                     updated,
                     sheetTitle,
-                    useCustomUrl ? customUrlOrId.trim() : selectedSheetId
+                    activeTargetId
                   );
                 }}
                 className="input w-full text-xs"
@@ -464,7 +559,7 @@ export function GoogleSheetImporter({ onValidated, isProcessing }: GoogleSheetIm
                     rows,
                     updated,
                     sheetTitle,
-                    useCustomUrl ? customUrlOrId.trim() : selectedSheetId
+                    activeTargetId
                   );
                 }}
                 className="input w-full text-xs"
@@ -489,7 +584,7 @@ export function GoogleSheetImporter({ onValidated, isProcessing }: GoogleSheetIm
                     rows,
                     updated,
                     sheetTitle,
-                    useCustomUrl ? customUrlOrId.trim() : selectedSheetId
+                    activeTargetId
                   );
                 }}
                 className="input w-full text-xs"
@@ -514,7 +609,7 @@ export function GoogleSheetImporter({ onValidated, isProcessing }: GoogleSheetIm
                     rows,
                     updated,
                     sheetTitle,
-                    useCustomUrl ? customUrlOrId.trim() : selectedSheetId
+                    activeTargetId
                   );
                 }}
                 className="input w-full text-xs"
@@ -539,7 +634,7 @@ export function GoogleSheetImporter({ onValidated, isProcessing }: GoogleSheetIm
                     rows,
                     updated,
                     sheetTitle,
-                    useCustomUrl ? customUrlOrId.trim() : selectedSheetId
+                    activeTargetId
                   );
                 }}
                 className="input w-full text-xs"

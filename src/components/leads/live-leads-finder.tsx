@@ -656,6 +656,10 @@ export function LiveLeadsFinder({
   // Google Account & Sheets state
   const [googleAuthStatus, setGoogleAuthStatus] = useState<{
     connected: boolean;
+    sheetsReady?: boolean;
+    hasSheetsScope?: boolean;
+    needsReconnect?: boolean;
+    reason?: string;
     email?: string;
     clientConfigured: boolean;
   } | null>(null);
@@ -745,7 +749,9 @@ export function LiveLeadsFinder({
       const statusData = await statusRes.json();
       if (statusData.data) setGoogleAuthStatus(statusData.data);
       // Redirect to Google OAuth start
-      window.location.href = "/api/v1/auth/google/start?returnTo=/app/leads/google_maps";
+      window.location.href = `/api/v1/auth/google/start?returnTo=${encodeURIComponent(
+        `/app/leads/${source}`
+      )}`;
     } catch (err: any) {
       setGoogleConfigError(err.message);
     } finally {
@@ -784,8 +790,8 @@ export function LiveLeadsFinder({
   const handleExportGoogleSheets = async () => {
     if (activeExportLeads.length === 0) return;
 
-    // 1. If connected with Google OAuth, create and populate directly in Google Drive
-    if (googleAuthStatus?.connected) {
+    // 1. Use shared Sheets readiness check (connected + Sheets permission + valid session)
+    if (googleAuthStatus?.sheetsReady) {
       setExportingSheets(true);
       setStatusMessage("Creating Google Spreadsheet directly in your Google Drive...");
 
@@ -4596,18 +4602,28 @@ export function LiveLeadsFinder({
 
             <div className="p-3.5 rounded-lg bg-bgSubtle border border-border text-xs text-muted space-y-2">
               <p className="leading-relaxed">
-                Connect your Google Account to create spreadsheets directly inside your Google Drive with all <strong className="text-fg font-semibold">18 columns</strong> automatically populated — zero clipboard copying and zero manual pasting required!
+                {googleAuthStatus?.reason ||
+                  "Connect your Google Account to create spreadsheets directly inside your Google Drive with all 18 columns automatically populated."}
+              </p>
+              <p className="text-[11px] text-text-subtle">
+                Google sign-in is used only for Google Sheets — never for email mailboxes.
               </p>
             </div>
 
             {googleAuthStatus?.clientConfigured ? (
               <div className="space-y-3 pt-2">
                 <a
-                  href="/api/v1/auth/google/start?returnTo=/app/leads/google_maps"
+                  href={`/api/v1/auth/google/start?returnTo=${encodeURIComponent(
+                    `/app/leads/${source}`
+                  )}`}
                   className="w-full h-10 px-4 rounded-lg text-xs font-medium bg-primary text-primaryText flex items-center justify-center gap-2 shadow-sm hover:opacity-90 transition-opacity"
                 >
                   <GoogleSheetsIcon className="w-4 h-4" />
-                  <span>Sign In with Google to Export Directly</span>
+                  <span>
+                    {googleAuthStatus?.needsReconnect || googleAuthStatus?.connected
+                      ? "Reconnect Google Sheets"
+                      : "Connect Google Sheets"}
+                  </span>
                 </a>
               </div>
             ) : (

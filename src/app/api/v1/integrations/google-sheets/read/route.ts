@@ -38,17 +38,32 @@ export async function POST(req: NextRequest) {
   }
 
   const spreadsheetId = extractSpreadsheetId(parsed.data.spreadsheetIdOrUrl);
-  const { accessToken } = await getValidGoogleAccessToken(session.user.id);
-  if (!accessToken) {
+  const tokenRes = await getValidGoogleAccessToken(session.user.id);
+  if (!tokenRes.accessToken) {
     return NextResponse.json(
-      { error: "Google account is not connected. Please connect Google first." },
+      {
+        error: tokenRes.reason || "Google Sheets is not connected. Please connect Google Sheets first.",
+        needsReconnect: Boolean(tokenRes.needsReconnect),
+        hasSheetsScope: Boolean(tokenRes.hasSheetsScope),
+      },
+      { status: 403 }
+    );
+  }
+
+  if (tokenRes.hasSheetsScope === false) {
+    return NextResponse.json(
+      {
+        error: "Google Sheets (drive.file) permission is missing. Please connect Google Sheets.",
+        needsReconnect: true,
+        hasSheetsScope: false,
+      },
       { status: 403 }
     );
   }
 
   try {
     const result = await fetchSheetHeadersAndRows({
-      accessToken,
+      accessToken: tokenRes.accessToken,
       spreadsheetId,
       sheetName: parsed.data.sheetName,
       maxRows: parsed.data.maxRows,
@@ -61,9 +76,18 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { error: err.message || "Failed to read Google Sheet data" },
-      { status: 500 }
-    );
+    const msg = String(err?.message || "Failed to read Google Sheet data");
+    const isPerm = /permission|not found|insufficient|403|caller does not have/i.test(msg);
+    if (isPerm) {
+      return NextResponse.json(
+        {
+          error:
+            "This spreadsheet is not accessible with your current permission. Select it using Google Picker ('Pick from Google Drive') or reconnect Google Sheets.",
+          pickerRequired: true,
+        },
+        { status: 403 }
+      );
+    }
+    return NextResponse.json({ error: msg }, { status: 500 });
   }
 }

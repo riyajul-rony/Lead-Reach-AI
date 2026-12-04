@@ -521,6 +521,63 @@ class LocalDevMockDb {
     },
   };
 
+  google_connections = {
+    findMany: async ({ where, orderBy }: any = {}) => {
+      let rows = localDevStore.getGoogleConnections(
+        (g) =>
+          (!where?.user_id || g.user_id === where.user_id) &&
+          (!where?.status || g.status === where.status)
+      );
+      if (orderBy?.created_at === "desc") {
+        rows = [...rows].sort(
+          (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+        );
+      }
+      return rows;
+    },
+    findFirst: async ({ where, orderBy }: any = {}) => {
+      let rows = localDevStore.getGoogleConnections(
+        (g) =>
+          (!where?.id || g.id === where.id) &&
+          (!where?.user_id || g.user_id === where.user_id) &&
+          (!where?.status || g.status === where.status) &&
+          (!where?.google_email || g.google_email === where.google_email)
+      );
+      if (orderBy?.created_at === "desc") {
+        rows = [...rows].sort(
+          (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+        );
+      }
+      return rows[0] || null;
+    },
+    create: async ({ data }: any) => localDevStore.saveGoogleConnection(data),
+    update: async ({ where, data }: any) => {
+      const existing = localDevStore.findGoogleConnection((g) => g.id === where?.id);
+      if (!existing) throw new Error("Google connection not found");
+      return localDevStore.saveGoogleConnection({ ...existing, ...data });
+    },
+    upsert: async ({ where, create, update }: any) => {
+      const existing = localDevStore.findGoogleConnection(
+        (g) =>
+          (where?.user_id_google_email &&
+            g.user_id === where.user_id_google_email.user_id &&
+            g.google_email === where.user_id_google_email.google_email) ||
+          (where?.id && g.id === where.id)
+      );
+      if (existing) {
+        return localDevStore.saveGoogleConnection({ ...existing, ...update });
+      }
+      return localDevStore.saveGoogleConnection(create);
+    },
+    deleteMany: async ({ where }: any = {}) => {
+      return localDevStore.deleteGoogleConnections(
+        (g) =>
+          (!where?.user_id || g.user_id === where.user_id) &&
+          (!where?.id || g.id === where.id)
+      );
+    },
+  };
+
   email_accounts = {
     findMany: async ({ where }: any = {}) => {
       return localDevStore.getEmailAccounts((a) => {
