@@ -1651,10 +1651,26 @@ export const localDevStore = {
   deleteWhere: (table: keyof StoreSchema, filter: (item: any) => boolean) => {
     const store = loadStore();
     const arr = (store[table] as any[]) || [];
+    const removedIds = new Set<string>();
+    const kept = arr.filter((item) => {
+      const shouldDelete = filter(item);
+      if (shouldDelete && item?.id) {
+        removedIds.add(item.id);
+      }
+      return !shouldDelete;
+    });
     const before = arr.length;
-    (store as any)[table] = arr.filter((item) => !filter(item));
+    (store as any)[table] = kept;
+    if (table === "leads" && removedIds.size > 0 && Array.isArray(store.campaign_recipients)) {
+      // Mimic ON DELETE SET NULL on campaign_recipients.lead_id
+      for (const rec of store.campaign_recipients) {
+        if (rec.lead_id && removedIds.has(rec.lead_id)) {
+          rec.lead_id = null;
+        }
+      }
+    }
     saveStore();
-    return { count: before - ((store[table] as any[]) || []).length };
+    return { count: before - kept.length };
   },
 
   // --- Outreach Templates ---

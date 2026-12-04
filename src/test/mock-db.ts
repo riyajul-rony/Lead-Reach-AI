@@ -620,10 +620,17 @@ class LocalDevMockDb {
   };
 
   campaign_recipients = {
-    findMany: async ({ where, take, orderBy }: any = {}) => {
+    findMany: async ({ where, include, take, orderBy }: any = {}) => {
       let items = localDevStore.getRecipients((r) => {
         if (where?.user_id && r.user_id !== where.user_id) return false;
         if (where?.campaign_id && r.campaign_id !== where.campaign_id) return false;
+        if (where?.lead_id) {
+          if (where.lead_id?.in && Array.isArray(where.lead_id.in)) {
+            if (!r.lead_id || !where.lead_id.in.includes(r.lead_id)) return false;
+          } else if (r.lead_id !== where.lead_id) {
+            return false;
+          }
+        }
         if (where?.id) {
           if (where.id?.in && Array.isArray(where.id.in)) {
             if (!where.id.in.includes(r.id)) return false;
@@ -634,9 +641,26 @@ class LocalDevMockDb {
         if (where?.status) {
           if (where.status?.in && Array.isArray(where.status.in)) {
             if (!where.status.in.includes(r.status)) return false;
-          } else if (r.status !== where.status) {
+          } else if (where.status?.notIn && Array.isArray(where.status.notIn)) {
+            if (where.status.notIn.includes(r.status)) return false;
+          } else if (typeof where.status === "string" && r.status !== where.status) {
             return false;
           }
+        }
+        if (where?.OR && Array.isArray(where.OR)) {
+          const matchesAny = where.OR.some((branch: any) => {
+            if (branch.status?.in && Array.isArray(branch.status.in) && !branch.status.in.includes(r.status)) return false;
+            if (typeof branch.status === "string" && r.status !== branch.status) return false;
+            if (branch.next_followup_at?.not === null && !r.next_followup_at) return false;
+            return true;
+          });
+          if (!matchesAny) return false;
+        }
+        if (where?.campaign) {
+          const camp = localDevStore.findOutreachCampaign((c) => c.id === r.campaign_id);
+          if (!camp) return false;
+          if (where.campaign.status && camp.status !== where.campaign.status) return false;
+          if (where.campaign.deleted_at === null && camp.deleted_at != null) return false;
         }
         if (where?.assigned_account_id) {
           if (where.assigned_account_id?.notIn && Array.isArray(where.assigned_account_id.notIn)) {
@@ -675,6 +699,12 @@ class LocalDevMockDb {
       }
       if (take && typeof take === "number") {
         items = items.slice(0, take);
+      }
+      if (include?.campaign) {
+        return items.map((r) => ({
+          ...r,
+          campaign: localDevStore.findOutreachCampaign((c) => c.id === r.campaign_id) || null,
+        }));
       }
       return items;
     },
@@ -737,10 +767,19 @@ class LocalDevMockDb {
         }
         if (where?.campaign_id && r.campaign_id !== where.campaign_id) return false;
         if (where?.user_id && r.user_id !== where.user_id) return false;
+        if (where?.lead_id) {
+          if (where.lead_id?.in && Array.isArray(where.lead_id.in)) {
+            if (!r.lead_id || !where.lead_id.in.includes(r.lead_id)) return false;
+          } else if (r.lead_id !== where.lead_id) {
+            return false;
+          }
+        }
         if (where?.status) {
           if (where.status?.in && Array.isArray(where.status.in)) {
             if (!where.status.in.includes(r.status)) return false;
-          } else if (r.status !== where.status) {
+          } else if (where.status?.notIn && Array.isArray(where.status.notIn)) {
+            if (where.status.notIn.includes(r.status)) return false;
+          } else if (typeof where.status === "string" && r.status !== where.status) {
             return false;
           }
         }
@@ -753,6 +792,7 @@ class LocalDevMockDb {
             return false;
           }
         }
+        if (where?.next_followup_at?.not === null && !r.next_followup_at) return false;
         if (where?.next_followup_at?.lt) {
           if (!r.next_followup_at || new Date(r.next_followup_at) >= new Date(where.next_followup_at.lt)) return false;
         }
@@ -778,7 +818,34 @@ class LocalDevMockDb {
       ).length;
     },
     deleteMany: async ({ where }: any = {}) => {
-      return localDevStore.deleteWhere("campaign_recipients", (r) => !where?.user_id || r.user_id === where.user_id);
+      return localDevStore.deleteWhere("campaign_recipients", (r) => {
+        if (where?.user_id && r.user_id !== where.user_id) return false;
+        if (where?.campaign_id && r.campaign_id !== where.campaign_id) return false;
+        if (where?.lead_id) {
+          if (where.lead_id?.in && Array.isArray(where.lead_id.in)) {
+            if (!r.lead_id || !where.lead_id.in.includes(r.lead_id)) return false;
+          } else if (r.lead_id !== where.lead_id) {
+            return false;
+          }
+        }
+        if (where?.id) {
+          if (where.id?.in && Array.isArray(where.id.in)) {
+            if (!where.id.in.includes(r.id)) return false;
+          } else if (r.id !== where.id) {
+            return false;
+          }
+        }
+        if (where?.status) {
+          if (where.status?.in && Array.isArray(where.status.in)) {
+            if (!where.status.in.includes(r.status)) return false;
+          } else if (where.status?.notIn && Array.isArray(where.status.notIn)) {
+            if (where.status.notIn.includes(r.status)) return false;
+          } else if (typeof where.status === "string" && r.status !== where.status) {
+            return false;
+          }
+        }
+        return true;
+      });
     },
   };
 
@@ -1367,9 +1434,22 @@ class LocalDevMockDb {
       let items = localDevStore.getLeads((l) => {
         if (where?.user_id && l.user_id !== where.user_id) return false;
         if (where?.search_id && l.search_id !== where.search_id) return false;
+        if (where?.source && l.source !== where.source) return false;
         if (where?.status && l.status !== where.status) return false;
+        if (where?.email_status && l.email_status !== where.email_status) return false;
+        if (where?.email === null && l.email !== null && l.email !== undefined) return false;
         if (where?.email?.not === null && (l.email === null || l.email === undefined)) return false;
         if (where?.id?.in && Array.isArray(where.id.in) && !where.id.in.includes(l.id)) return false;
+        if (where?.OR && Array.isArray(where.OR)) {
+          const matchesAny = where.OR.some((clause: any) => {
+            return Object.entries(clause).every(([field, cond]: [string, any]) => {
+              const val = String(l[field] ?? "").toLowerCase();
+              const needle = String(cond?.contains ?? "").toLowerCase();
+              return needle ? val.includes(needle) : true;
+            });
+          });
+          if (!matchesAny) return false;
+        }
         return true;
       });
       if (orderBy?.collected_at === "desc") {
@@ -1389,6 +1469,7 @@ class LocalDevMockDb {
         if (where?.id && l.id !== where.id) return false;
         if (where?.search_id && l.search_id !== where.search_id) return false;
         if (where?.dedupe_key && l.dedupe_key !== where.dedupe_key) return false;
+        if (where?.email === null && l.email !== null && l.email !== undefined) return false;
         if (where?.email?.not === null && (l.email === null || l.email === undefined)) return false;
         return true;
       });
@@ -1396,15 +1477,43 @@ class LocalDevMockDb {
     findUnique: async ({ where }: any = {}) => {
       return localDevStore.findLead((l) => l.id === where.id);
     },
+    delete: async ({ where }: any) => {
+      localDevStore.deleteWhere("leads", (l) => l.id === where.id);
+      return { id: where.id };
+    },
     deleteMany: async ({ where }: any = {}) => {
-      return localDevStore.deleteWhere("leads", (l) => !where?.user_id || l.user_id === where.user_id);
+      return localDevStore.deleteWhere("leads", (l) => {
+        if (where?.user_id && l.user_id !== where.user_id) return false;
+        if (where?.id) {
+          if (where.id?.in && Array.isArray(where.id.in)) {
+            if (!where.id.in.includes(l.id)) return false;
+          } else if (l.id !== where.id) {
+            return false;
+          }
+        }
+        return true;
+      });
     },
     count: async ({ where }: any = {}) => {
       return localDevStore.getLeads((l) => {
         if (where?.user_id && l.user_id !== where.user_id) return false;
         if (where?.search_id && l.search_id !== where.search_id) return false;
+        if (where?.source && l.source !== where.source) return false;
+        if (where?.status && l.status !== where.status) return false;
+        if (where?.email_status && l.email_status !== where.email_status) return false;
+        if (where?.email === null && l.email !== null && l.email !== undefined) return false;
         if (where?.email?.not === null && (l.email === null || l.email === undefined)) return false;
         if (where?.id?.in && Array.isArray(where.id.in) && !where.id.in.includes(l.id)) return false;
+        if (where?.OR && Array.isArray(where.OR)) {
+          const matchesAny = where.OR.some((clause: any) => {
+            return Object.entries(clause).every(([field, cond]: [string, any]) => {
+              const val = String(l[field] ?? "").toLowerCase();
+              const needle = String(cond?.contains ?? "").toLowerCase();
+              return needle ? val.includes(needle) : true;
+            });
+          });
+          if (!matchesAny) return false;
+        }
         return true;
       }).length;
     },

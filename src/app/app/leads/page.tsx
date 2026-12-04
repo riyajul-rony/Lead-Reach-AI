@@ -7,21 +7,18 @@ import {
   MapPin,
   Globe,
   AlertTriangle,
-  Star,
   Building2,
 } from "lucide-react";
 import { db } from "@/server/db";
 import { requireUser } from "@/server/auth/guards";
 import { isApifyConfigured } from "@/server/providers/leads/apify/config";
 import { getTrialStatus } from "@/server/billing/trial";
-import { Pagination } from "@/components/pagination";
-import { PastSearchExportButton } from "@/components/leads/past-search-export-button";
-import { cleanMetaAdUrl, hasUnresolvedTemplatePlaceholder } from "@/lib/meta-ads-url";
+import { listUserLeads, normalizeLeadPageSize } from "@/server/leads/lead-service";
+import { GatheredLeadsTable, type GatheredLeadRow } from "@/components/leads/gathered-leads-table";
 import { parsePageParam } from "@/lib/query-params";
 import { PageHeader } from "@/components/ui/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { EmptyState } from "@/components/ui/empty-state";
 
 export const dynamic = "force-dynamic";
 
@@ -81,45 +78,32 @@ function getSearchRunTitle(source: string | null | undefined, params: Record<str
 export default async function LeadsOverviewPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ page?: string }>;
+  searchParams?: Promise<{
+    page?: string;
+    pageSize?: string;
+    q?: string;
+    source?: string;
+    email_status?: string;
+  }>;
 }) {
   const user = await requireUser();
   const userId = user.id;
 
   const sp = searchParams ? await searchParams : {};
   const currentPage = parsePageParam(sp.page);
-  const pageSize = 50;
-  const skip = (currentPage - 1) * pageSize;
+  const pageSize = normalizeLeadPageSize(sp.pageSize);
+  const qFilter = typeof sp.q === "string" ? sp.q : "";
+  const sourceFilter = typeof sp.source === "string" ? sp.source : "";
+  const emailStatusFilter = typeof sp.email_status === "string" ? sp.email_status : "";
 
-  const [realLeads, totalLeadsCount, searches, configured, trialStatus] = await Promise.all([
-    db.leads.findMany({
-      where: { user_id: userId },
-      take: pageSize,
-      skip,
-      orderBy: { collected_at: "desc" },
-      select: {
-        id: true,
-        company_name: true,
-        email: true,
-        email_status: true,
-        email_source: true,
-        additional_emails: true,
-        phone: true,
-        phone_raw: true,
-        website: true,
-        rating: true,
-        reviews_count: true,
-        city: true,
-        address: true,
-        source: true,
-        facebook_url: true,
-        instagram_url: true,
-        linkedin_url: true,
-        extra: true,
-        collected_at: true,
-      },
+  const [leadsResult, searches, configured, trialStatus] = await Promise.all([
+    listUserLeads(userId, {
+      page: currentPage,
+      pageSize,
+      q: qFilter,
+      source: sourceFilter,
+      emailStatus: emailStatusFilter,
     }),
-    db.leads.count({ where: { user_id: userId } }),
     db.lead_searches.findMany({
       where: { user_id: userId },
       take: 6,
@@ -140,7 +124,12 @@ export default async function LeadsOverviewPage({
 
   const trialExpired = trialStatus?.status === "expired";
 
-  const leads = realLeads;
+  const serializedLeads: GatheredLeadRow[] = (leadsResult.leads || []).map((l: any) => ({
+    ...l,
+    rating: l.rating != null ? Number(l.rating) : null,
+    tags: Array.isArray(l.tags) ? l.tags : [],
+    collected_at: l.collected_at ? new Date(l.collected_at).toISOString() : null,
+  }));
 
   return (
     <div className="space-y-6">
@@ -275,149 +264,18 @@ export default async function LeadsOverviewPage({
         </div>
       )}
 
-      {/* Leads Table Container */}
-      <div className="rounded-[8px] border border-border bg-surface p-5 space-y-4 transition-colors duration-150 hover:border-borderStrong">
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-semibold text-text">
-              Gathered Leads ({totalLeadsCount.toLocaleString()})
-            </h2>
-            <p className="text-xs text-text-muted mt-0.5">
-              Enriched with business emails found on websites (unverified), phone numbers, and websites.
-            </p>
-          </div>
-          {leads.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              <PastSearchExportButton leads={leads} searchTitle="gathered-leads" source="all" />
-              <Link href="/app/outreach/new">
-                <Button variant="primary" size="sm" icon={<Send size={13} />}>
-                  Launch Outreach
-                </Button>
-              </Link>
-            </div>
-          )}
-        </div>
-
-        {/* Table or Empty State */}
-        {leads.length === 0 ? (
-          <EmptyState
-            icon={<Building2 size={20} />}
-            title="No leads collected yet"
-            description="Run your first Google Maps or Meta Ads search above to discover and enrich business contacts."
-            actionLabel="Start First Search"
-            actionHref="/app/leads/google_maps"
-            actionIcon={<Plus size={14} />}
-          />
-        ) : (
-          <div className="overflow-x-auto rounded-[8px] border border-border">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-bg-subtle border-b border-border text-text-muted font-medium">
-                <tr>
-                  <th className="py-2.5 px-3">Company</th>
-                  <th className="py-2.5 px-3">Email</th>
-                  <th className="py-2.5 px-3">Phone</th>
-                  <th className="py-2.5 px-3">Website</th>
-                  <th className="py-2.5 px-3">Rating</th>
-                  <th className="py-2.5 px-3">Location</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {leads.map((l: any, i: number) => (
-                  <tr key={l.id || i} className="hover:bg-surface-hover transition-colors">
-                    <td className="py-2.5 px-3 font-medium text-text">{l.company_name}</td>
-                    <td className="py-2.5 px-3">
-                      {l.email ? (
-                        <div className="space-y-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-mono text-text">{l.email}</span>
-                            {Array.isArray(l.additional_emails) && l.additional_emails.length > 0 && (
-                              <span
-                                className="text-[10px] px-1.5 py-0.2 rounded border border-border bg-bg-subtle text-text-muted font-mono"
-                                title={l.additional_emails.join(", ")}
-                              >
-                                +{l.additional_emails.length}
-                              </span>
-                            )}
-                            <Badge
-                              variant={l.email_status === "valid" ? "success" : "neutral"}
-                              size="sm"
-                              className="text-[10px] py-0 px-1.5"
-                            >
-                              {l.email_status === "valid"
-                                ? "Verified"
-                                : l.email_source === "web_scrape"
-                                  ? "Website (unverified)"
-                                  : "Unverified"}
-                            </Badge>
-                          </div>
-                        </div>
-                      ) : (
-                        <span className="text-text-subtle italic">Not found</span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3 text-text-muted">{l.phone || l.phone_raw || "—"}</td>
-                    <td className="py-2.5 px-3">
-                      {(() => {
-                        if (!l.website) return <span className="text-text-subtle">-</span>;
-                        const needsClean =
-                          l.source === "meta_ads" || hasUnresolvedTemplatePlaceholder(l.website);
-                        if (needsClean) {
-                          const cleaned = cleanMetaAdUrl(l.website);
-                          if (!cleaned) return <span className="text-text-subtle">-</span>;
-                          return (
-                            <a
-                              href={cleaned.cleanUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              title={cleaned.cleanUrl}
-                              className="text-text hover:underline flex items-center gap-1 max-w-[150px] truncate"
-                            >
-                              <Globe size={11} className="text-text-subtle shrink-0" />{" "}
-                              <span className="truncate">{cleaned.domain}</span>
-                            </a>
-                          );
-                        }
-                        const href = l.website.startsWith("http") ? l.website : `https://${l.website}`;
-                        return (
-                          <a
-                            href={href}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            title={href}
-                            className="text-text hover:underline flex items-center gap-1 max-w-[150px] truncate"
-                          >
-                            <Globe size={11} className="text-text-subtle shrink-0" />{" "}
-                            <span className="truncate">{l.website.replace(/^https?:\/\//, "")}</span>
-                          </a>
-                        );
-                      })()}
-                    </td>
-                    <td className="py-2.5 px-3 font-medium text-text">
-                      {l.rating ? (
-                        <span className="inline-flex items-center gap-1">
-                          <Star size={11} className="text-amber-500 fill-amber-500" />
-                          {Number(l.rating).toFixed(1)}
-                        </span>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3 text-text-muted">{l.city || l.address || "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        <Pagination
-          currentPage={currentPage}
-          totalCount={totalLeadsCount}
-          pageSize={pageSize}
-          basePath="/app/leads"
-          searchParams={sp}
-        />
-      </div>
+      {/* Interactive Gathered Leads Table */}
+      <GatheredLeadsTable
+        initialLeads={serializedLeads}
+        initialTotal={leadsResult.total}
+        initialPage={leadsResult.page}
+        initialPageSize={leadsResult.pageSize}
+        initialFilters={{
+          q: qFilter,
+          source: sourceFilter,
+          emailStatus: emailStatusFilter,
+        }}
+      />
     </div>
   );
 }
