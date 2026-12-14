@@ -7,7 +7,6 @@ import { createOutreachCampaign } from "@/server/email/campaign-service";
 import {
   cancelScheduledReply,
   getInboxThreadDetail,
-  listInboxReplies,
   sendOrScheduleInboxReply,
   updateScheduledReply,
 } from "@/server/email/inbox-reply-service";

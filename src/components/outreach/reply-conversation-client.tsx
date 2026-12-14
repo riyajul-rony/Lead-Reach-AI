@@ -40,6 +40,10 @@ function getDefaultScheduleInputValue(zone: string): string {
   return DateTime.now().setZone(zone).plus({ hours: 1 }).startOf("minute").toFormat("yyyy-MM-dd'T'HH:mm");
 }
 
+function isScheduledTimeInPast(dt: DateTime): boolean {
+  return dt.toMillis() < Date.now() - 60_000;
+}
+
 function getScheduledBadgeVariant(
   status: InboxScheduledReplyItem["status"]
 ): "success" | "warning" | "danger" | "neutral" | "accent" {
@@ -88,19 +92,26 @@ export function ReplyConversationClient({
   const [editError, setEditError] = useState<string | null>(null);
 
   useEffect(() => {
-    try {
-      const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      const effectiveTz = detected || initialDetail.userTimezone || "UTC";
-      setBrowserTz(effectiveTz);
-      setScheduleInput((prev) => prev || getDefaultScheduleInputValue(effectiveTz));
-    } catch {
-      setScheduleInput((prev) => prev || getDefaultScheduleInputValue("UTC"));
-    }
+    let active = true;
+    Promise.resolve().then(() => {
+      if (!active) return;
+      try {
+        const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        const effectiveTz = detected || initialDetail.userTimezone || "UTC";
+        setBrowserTz(effectiveTz);
+        setScheduleInput((prev) => prev || getDefaultScheduleInputValue(effectiveTz));
+      } catch {
+        setScheduleInput((prev) => prev || getDefaultScheduleInputValue("UTC"));
+      }
 
-    try {
-      const savedDraft = window.sessionStorage.getItem(draftStorageKey);
-      if (savedDraft) setBodyText(savedDraft);
-    } catch {}
+      try {
+        const savedDraft = window.sessionStorage.getItem(draftStorageKey);
+        if (savedDraft) setBodyText(savedDraft);
+      } catch {}
+    });
+    return () => {
+      active = false;
+    };
   }, [draftStorageKey, initialDetail.userTimezone]);
 
   useEffect(() => {
@@ -135,8 +146,13 @@ export function ReplyConversationClient({
     const hasMissing = initialDetail.messages.some((m) => m.isPreviewOnly);
     if (!hasMissing) return;
     let cancelled = false;
-    setBackfilling(true);
-    fetch(`/api/v1/replies/${initialDetail.anchorMessageId}/backfill`, { method: "POST" })
+    Promise.resolve()
+      .then(() => {
+        if (!cancelled) setBackfilling(true);
+        return fetch(`/api/v1/replies/${initialDetail.anchorMessageId}/backfill`, {
+          method: "POST",
+        });
+      })
       .then((res) => (res.ok ? res.json() : null))
       .then((json) => {
         if (!cancelled && json?.data) {
@@ -190,7 +206,7 @@ export function ReplyConversationClient({
         setComposerError("Please select a valid date and time.");
         return;
       }
-      if (parsedDt.toMillis() < Date.now() - 60_000) {
+      if (isScheduledTimeInPast(parsedDt)) {
         setComposerError("Scheduled time must be in the future.");
         return;
       }
@@ -252,7 +268,7 @@ export function ReplyConversationClient({
       setEditError("Please choose a valid future date and time.");
       return;
     }
-    if (parsedDt.toMillis() < Date.now() - 60_000) {
+    if (isScheduledTimeInPast(parsedDt)) {
       setEditError("Scheduled time must be in the future.");
       return;
     }

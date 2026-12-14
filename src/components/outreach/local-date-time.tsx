@@ -1,6 +1,51 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
+
+const emptySubscribe = () => () => {};
+const getClientSnapshot = () => true;
+const getServerSnapshot = () => false;
+
+function formatClientDate(
+  value: string | Date | null | undefined,
+  fallback: string,
+  includeTimezone: boolean
+): string {
+  if (!value) return fallback;
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return fallback;
+  try {
+    const userTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const fmt = new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZone: userTz,
+      ...(includeTimezone ? { timeZoneName: "short" } : {}),
+    });
+    return fmt.format(d);
+  } catch {
+    return d.toLocaleString();
+  }
+}
+
+function formatLeadLocalTime(
+  timezone: string,
+  atDate: string | Date | null | undefined
+): string {
+  const target = atDate ? new Date(atDate) : new Date();
+  if (Number.isNaN(target.getTime())) return "";
+  try {
+    const fmt = new Intl.DateTimeFormat(undefined, {
+      dateStyle: atDate ? "medium" : undefined,
+      timeStyle: "short",
+      timeZone: timezone,
+      timeZoneName: "short",
+    });
+    return fmt.format(target);
+  } catch {
+    return "";
+  }
+}
 
 /**
  * Formats an ISO timestamp strictly on the client using the user's browser timezone
@@ -17,31 +62,8 @@ export function LocalDateTime({
   includeTimezone?: boolean;
   className?: string;
 }) {
-  const [formatted, setFormatted] = useState<string>("");
-
-  useEffect(() => {
-    if (!value) {
-      setFormatted(fallback);
-      return;
-    }
-    const d = value instanceof Date ? value : new Date(value);
-    if (Number.isNaN(d.getTime())) {
-      setFormatted(fallback);
-      return;
-    }
-    try {
-      const userTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      const fmt = new Intl.DateTimeFormat(undefined, {
-        dateStyle: "medium",
-        timeStyle: "short",
-        timeZone: userTz,
-        ...(includeTimezone ? { timeZoneName: "short" } : {}),
-      });
-      setFormatted(fmt.format(d));
-    } catch {
-      setFormatted(d.toLocaleString());
-    }
-  }, [value, fallback, includeTimezone]);
+  const isClient = useSyncExternalStore(emptySubscribe, getClientSnapshot, getServerSnapshot);
+  const formatted = isClient ? formatClientDate(value, fallback, includeTimezone) : "\u00A0";
 
   return (
     <time
@@ -49,7 +71,7 @@ export function LocalDateTime({
       className={className}
       suppressHydrationWarning
     >
-      {formatted || "\u00A0"}
+      {formatted}
     </time>
   );
 }
@@ -68,32 +90,11 @@ export function LeadLocalTimeBadge({
   labelPrefix?: string;
   className?: string;
 }) {
-  const [display, setDisplay] = useState<string>("");
+  const isClient = useSyncExternalStore(emptySubscribe, getClientSnapshot, getServerSnapshot);
+  if (!timezone || !isClient) return null;
 
-  useEffect(() => {
-    if (!timezone) {
-      setDisplay("");
-      return;
-    }
-    const target = atDate ? new Date(atDate) : new Date();
-    if (Number.isNaN(target.getTime())) {
-      setDisplay("");
-      return;
-    }
-    try {
-      const fmt = new Intl.DateTimeFormat(undefined, {
-        dateStyle: atDate ? "medium" : undefined,
-        timeStyle: "short",
-        timeZone: timezone,
-        timeZoneName: "short",
-      });
-      setDisplay(fmt.format(target));
-    } catch {
-      setDisplay("");
-    }
-  }, [timezone, atDate]);
-
-  if (!timezone || !display) return null;
+  const display = formatLeadLocalTime(timezone, atDate);
+  if (!display) return null;
 
   return (
     <span className={className} suppressHydrationWarning>
