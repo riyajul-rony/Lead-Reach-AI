@@ -15,8 +15,8 @@ import { ReplyCard } from "@/components/outreach/reply-card";
 export const dynamic = "force-dynamic";
 
 export const metadata = {
-  title: "Replies Inbox — Lead Reach AI",
-  description: "Track responses from cold outreach leads, inspect threads, and schedule replies.",
+  title: "Inbox — Lead Reach AI",
+  description: "Read lead conversations, inspect threads, and send or schedule clean replies.",
 };
 
 export default async function RepliesInboxPage({
@@ -47,24 +47,29 @@ export default async function RepliesInboxPage({
       category: selectedCategory,
       campaignId: selectedCampaignId,
     });
-  } catch (err: any) {
-    loadError = err?.message || "Failed to load inbox replies.";
+  } catch (err: unknown) {
+    loadError = err instanceof Error ? err.message : "Failed to load inbox replies.";
   }
 
   const replies = data?.items || [];
   const totalRepliesCount = data?.totalCount || 0;
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6 pb-16">
+    <div className="mx-auto max-w-5xl space-y-5 pb-16">
       <PageHeader
-        title="Replies & Inbound Leads"
-        description="Incoming responses detected via IMAP. Open any conversation to inspect the thread or send/schedule a reply."
+        title="Inbox"
+        description="Lead replies from your connected mailboxes. Click any message to open the full thread."
         actions={
-          <Link href="/app/outreach">
-            <Button variant="secondary" size="sm">
-              View Campaigns
-            </Button>
-          </Link>
+          <div className="flex items-center gap-2">
+            <span className="hidden sm:inline-flex items-center gap-1.5 text-xs text-[var(--badge-success-text)] font-medium px-2.5 py-1 rounded-md bg-[var(--badge-success-bg)] border border-[var(--badge-success-border)]">
+              <ShieldCheck size={13} /> Stop-On-Reply
+            </span>
+            <Link href="/app/outreach">
+              <Button variant="secondary" size="sm">
+                Campaigns
+              </Button>
+            </Link>
+          </div>
         }
       />
 
@@ -87,11 +92,11 @@ export default async function RepliesInboxPage({
         <Card className="p-8">
           <EmptyState
             icon={<Inbox size={20} />}
-            title="No Replies Found"
+            title="Your inbox is clear"
             description={
               selectedCategory !== "all" || selectedCampaignId !== "all"
-                ? "No replies match the selected campaign or category filters."
-                : "When prospective leads reply to your cold emails, our background IMAP poller captures them automatically and surfaces them here."
+                ? "No conversations match the selected category or campaign filter."
+                : "When leads reply to your outreach emails, their conversations will appear here automatically."
             }
             actionLabel={
               selectedCategory !== "all" || selectedCampaignId !== "all"
@@ -106,17 +111,14 @@ export default async function RepliesInboxPage({
           />
         </Card>
       ) : (
-        <div className="space-y-4">
-          <div className="text-xs text-muted flex items-center justify-between">
+        <div className="space-y-3">
+          <div className="text-xs text-muted flex items-center justify-between px-1">
             <span>
-              Showing {replies.length} of {totalRepliesCount} replies
-            </span>
-            <span className="flex items-center gap-1.5 text-[var(--badge-success-text)] font-medium">
-              <ShieldCheck size={14} /> Stop-On-Reply Active
+              Showing {replies.length} of {totalRepliesCount} conversations
             </span>
           </div>
 
-          <Card className="divide-y divide-border overflow-hidden transition-colors duration-150 hover:border-borderStrong">
+          <Card className="divide-y divide-border overflow-hidden">
             {replies.map((reply) => (
               <ReplyCard key={reply.id} reply={reply} />
             ))}

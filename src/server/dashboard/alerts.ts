@@ -169,7 +169,7 @@ export async function getDashboardAlerts(
     db.suppressions.count({
       where: {
         user_id: userId,
-        reason: "unsubscribe",
+        reason: "unsubscribed",
         created_at: { gte: sevenDaysAgo },
       },
     }),
@@ -195,7 +195,7 @@ export async function getDashboardAlerts(
           db.followup_sequences.findMany({
             where: { user_id: userId, campaign_id: { in: campaignIds } },
             take: 200,
-            select: { campaign_id: true, is_active: true },
+            select: { campaign_id: true, status: true },
           }),
         ])
       : [[], [], []];
@@ -279,8 +279,8 @@ export async function getDashboardAlerts(
   const stepCampaignsSet = new Set(
     (followUpSteps as Array<{ campaign_id: string }>).map((s) => s.campaign_id)
   );
-  for (const seq of followUpSequences as Array<{ campaign_id: string; is_active?: boolean }>) {
-    if (seq.is_active !== false) {
+  for (const seq of followUpSequences as Array<{ campaign_id: string | null; status?: string }>) {
+    if (seq.campaign_id && seq.status !== "paused") {
       stepCampaignsSet.add(seq.campaign_id);
     }
   }

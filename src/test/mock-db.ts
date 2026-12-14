@@ -1026,11 +1026,21 @@ class LocalDevMockDb {
     findUnique: async ({ where }: any = {}) => {
       return localDevStore.getSuppressions((s) => (!where?.user_id || s.user_id === where.user_id) && (!where?.email || s.email.toLowerCase() === where.email.toLowerCase()))[0] || null;
     },
-    create: async ({ data }: any) => localDevStore.saveSuppression({ ...data, email: data.email.toLowerCase() }),
+    create: async ({ data }: any) => {
+      const validReasons = ["unsubscribed", "bounced", "complaint", "manual"];
+      if (data?.reason && !validReasons.includes(data.reason)) {
+        throw new Error(`Invalid SuppressionReason: ${data.reason}`);
+      }
+      return localDevStore.saveSuppression({ ...data, email: data.email.toLowerCase() });
+    },
     deleteMany: async ({ where }: any = {}) => {
       return localDevStore.deleteWhere("suppressions", (s) => !where?.user_id || s.user_id === where.user_id);
     },
     count: async ({ where }: any = {}) => {
+      const validReasons = ["unsubscribed", "bounced", "complaint", "manual"];
+      if (where?.reason && !validReasons.includes(where.reason)) {
+        throw new Error(`Invalid SuppressionReason in count: ${where.reason}`);
+      }
       return localDevStore.getSuppressions((s) => {
         if (where?.user_id && s.user_id !== where.user_id) return false;
         if (where?.reason && s.reason !== where.reason) return false;
@@ -1193,7 +1203,26 @@ class LocalDevMockDb {
   };
 
   followup_sequences = {
-    findMany: async ({ where, take, skip }: any = {}) => {
+    findMany: async ({ where, select, take, skip }: any = {}) => {
+      const validFields = new Set([
+        "id",
+        "user_id",
+        "name",
+        "status",
+        "campaign_id",
+        "source_type",
+        "source_ref",
+        "email_account_id",
+        "openai_key_id",
+        "created_at",
+      ]);
+      if (select && typeof select === "object") {
+        for (const key of Object.keys(select)) {
+          if (!validFields.has(key)) {
+            throw new Error(`Unknown field '${key}' for select statement on model 'followup_sequences'`);
+          }
+        }
+      }
       let items = localDevStore.getFollowupSequences((s) => {
         if (where?.user_id && s.user_id !== where.user_id) return false;
         if (where?.campaign_id) {

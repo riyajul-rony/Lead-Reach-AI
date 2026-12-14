@@ -11,12 +11,12 @@ function buildSrcDoc(sanitizedHtml: string): string {
   <style>
     html, body {
       margin: 0;
-      padding: 12px 14px;
+      padding: 14px 16px;
       background: #ffffff;
       color: #18181b;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       font-size: 14px;
-      line-height: 1.55;
+      line-height: 1.6;
       word-break: break-word;
       overflow-wrap: anywhere;
     }
@@ -51,13 +51,13 @@ export function SandboxedEmailFrame({
   const srcDoc = useMemo(() => buildSrcDoc(html), [html]);
 
   return (
-    <div className="rounded-md border border-border bg-white overflow-hidden">
+    <div className="rounded-lg border border-border/80 bg-white overflow-hidden">
       <iframe
         title={title}
         sandbox=""
         referrerPolicy="no-referrer"
         srcDoc={srcDoc}
-        className="w-full min-h-[220px] max-h-[520px] resize-y border-0 block"
+        className="w-full min-h-[200px] max-h-[540px] resize-y border-0 block"
       />
     </div>
   );

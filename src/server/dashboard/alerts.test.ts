@@ -163,7 +163,7 @@ describe("Prompt 31: Real Dashboard Operational Alerts & Severity Sorting", () =
         data: {
           user_id: userId,
           email: `unsub${i}@example.com`,
-          reason: "unsubscribe",
+          reason: "unsubscribed",
           created_at: new Date(now.getTime() - 1 * 24 * 60 * 60 * 1000),
         },
       });
