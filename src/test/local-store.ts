@@ -18,6 +18,7 @@ interface StoreSchema {
   outreach_templates: any[];
   campaign_recipients: any[];
   email_messages: any[];
+  scheduled_replies: any[];
   followup_sequences: any[];
   campaign_steps: any[];
   campaign_variants: any[];
@@ -65,6 +66,7 @@ function getInitialStore(): StoreSchema {
     outreach_templates: [],
     campaign_recipients: [],
     email_messages: [],
+    scheduled_replies: [],
     followup_sequences: [],
     campaign_steps: [],
     campaign_variants: [],
@@ -210,6 +212,7 @@ export const localDevStore = {
       if (store.outreach_campaigns) store.outreach_campaigns = store.outreach_campaigns.filter((c) => c.user_id !== uid);
       if (store.campaign_recipients) store.campaign_recipients = store.campaign_recipients.filter((r) => r.user_id !== uid);
       if (store.email_messages) store.email_messages = store.email_messages.filter((m) => m.user_id !== uid);
+      if (store.scheduled_replies) store.scheduled_replies = store.scheduled_replies.filter((sr) => sr.user_id !== uid);
       if (store.followup_sequences) store.followup_sequences = store.followup_sequences.filter((s) => s.user_id !== uid);
       if ((store as any).leads) (store as any).leads = (store as any).leads.filter((l: any) => l.user_id !== uid);
       if ((store as any).lead_searches) (store as any).lead_searches = (store as any).lead_searches.filter((ls: any) => ls.user_id !== uid);
@@ -1860,6 +1863,44 @@ export const localDevStore = {
       ...item,
     };
     store.lead_list_members.push(created);
+    saveStore();
+    return created;
+  },
+
+  // --- Scheduled Replies ---
+  getScheduledReplies: (filter?: (item: any) => boolean) => {
+    const store = loadStore();
+    if (!store.scheduled_replies) store.scheduled_replies = [];
+    return filter ? store.scheduled_replies.filter(filter) : store.scheduled_replies;
+  },
+  findScheduledReply: (filter: (item: any) => boolean) => {
+    const store = loadStore();
+    if (!store.scheduled_replies) store.scheduled_replies = [];
+    return store.scheduled_replies.find(filter) || null;
+  },
+  saveScheduledReply: (item: any) => {
+    const store = loadStore();
+    if (!store.scheduled_replies) store.scheduled_replies = [];
+    const now = new Date().toISOString();
+    const idx = item.id ? store.scheduled_replies.findIndex((r) => r.id === item.id) : -1;
+    if (idx >= 0) {
+      store.scheduled_replies[idx] = {
+        ...store.scheduled_replies[idx],
+        ...item,
+        updated_at: now,
+      };
+      saveStore();
+      return store.scheduled_replies[idx];
+    }
+    const created = {
+      id: item.id || `sched-${Math.random().toString(36).slice(2, 10)}`,
+      status: item.status || "scheduled",
+      user_timezone: item.user_timezone || "UTC",
+      created_at: item.created_at || now,
+      updated_at: item.updated_at || now,
+      ...item,
+    };
+    store.scheduled_replies.unshift(created);
     saveStore();
     return created;
   },

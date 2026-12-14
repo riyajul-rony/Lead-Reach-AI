@@ -768,6 +768,13 @@ class LocalDevMockDb {
           }
         }
         if (where?.email && r.email.toLowerCase() !== String(where.email).toLowerCase()) return false;
+        if (where?.thread_message_id) {
+          if (where.thread_message_id?.in && Array.isArray(where.thread_message_id.in)) {
+            if (!where.thread_message_id.in.includes(r.thread_message_id)) return false;
+          } else if (r.thread_message_id !== where.thread_message_id) {
+            return false;
+          }
+        }
         if (where?.sending_started_at?.lt) {
           if (!r.sending_started_at || new Date(r.sending_started_at) >= new Date(where.sending_started_at.lt)) return false;
         }
@@ -867,6 +874,19 @@ class LocalDevMockDb {
         }
         if (where?.campaign_id && r.campaign_id !== where.campaign_id) return false;
         if (where?.user_id && r.user_id !== where.user_id) return false;
+        if (where?.email) {
+          const targetEmail = String(typeof where.email === "string" ? where.email : where.email.equals || "").toLowerCase();
+          if (targetEmail && r.email.toLowerCase() !== targetEmail) return false;
+        }
+        if (where?.OR && Array.isArray(where.OR)) {
+          const matchesAny = where.OR.some((branch: any) => {
+            if (branch.status?.in && Array.isArray(branch.status.in) && !branch.status.in.includes(r.status)) return false;
+            if (typeof branch.status === "string" && r.status !== branch.status) return false;
+            if (branch.next_followup_at?.not === null && !r.next_followup_at) return false;
+            return true;
+          });
+          if (!matchesAny) return false;
+        }
         if (where?.lead_id) {
           if (where.lead_id?.in && Array.isArray(where.lead_id.in)) {
             if (!r.lead_id || !where.lead_id.in.includes(r.lead_id)) return false;
@@ -1024,113 +1044,151 @@ class LocalDevMockDb {
   };
 
   email_messages = {
-    findMany: async ({ where, take, skip, orderBy }: any = {}) => {
-      let items = localDevStore.getEmailMessages((m) => {
-        if (where?.id && m.id !== where.id) return false;
-        if (where?.user_id && m.user_id !== where.user_id) return false;
-        if (where?.direction && m.direction !== where.direction) return false;
-        if (where?.kind) {
-          if (where.kind?.in && Array.isArray(where.kind.in)) {
-            if (!where.kind.in.includes(m.kind)) return false;
-          } else if (typeof where.kind === "string" && m.kind !== where.kind) {
+    findMany: async ({ where, include, select, take, skip, orderBy }: any = {}) => {
+      const matchesEmailMsg = (m: any, clause: any): boolean => {
+        if (!clause) return true;
+        if (clause.id) {
+          if (clause.id?.in && Array.isArray(clause.id.in)) {
+            if (!clause.id.in.includes(m.id)) return false;
+          } else if (m.id !== clause.id) {
             return false;
           }
         }
-        if (where?.step_no !== undefined && m.step_no !== where.step_no) return false;
-        if (where?.status && m.status !== where.status) return false;
-        if (where?.reply_category && m.reply_category !== where.reply_category) return false;
-        if (where?.email_account_id && m.email_account_id !== where.email_account_id) return false;
-        if (where?.sent_at?.gte) {
-          const since = new Date(where.sent_at.gte).getTime();
+        if (clause.user_id && m.user_id !== clause.user_id) return false;
+        if (clause.direction && m.direction !== clause.direction) return false;
+        if (clause.kind) {
+          if (clause.kind?.in && Array.isArray(clause.kind.in)) {
+            if (!clause.kind.in.includes(m.kind)) return false;
+          } else if (typeof clause.kind === "string" && m.kind !== clause.kind) {
+            return false;
+          }
+        }
+        if (clause.step_no !== undefined && m.step_no !== clause.step_no) return false;
+        if (clause.status) {
+          if (clause.status?.in && Array.isArray(clause.status.in)) {
+            if (!clause.status.in.includes(m.status)) return false;
+          } else if (typeof clause.status === "string" && m.status !== clause.status) {
+            return false;
+          }
+        }
+        if (clause.reply_category && m.reply_category !== clause.reply_category) return false;
+        if (clause.email_account_id && m.email_account_id !== clause.email_account_id) return false;
+        if (clause.lead_id && m.lead_id !== clause.lead_id) return false;
+        if (clause.scheduled_reply_id && m.scheduled_reply_id !== clause.scheduled_reply_id) return false;
+        if (clause.from_email && String(m.from_email || "").toLowerCase() !== String(clause.from_email).toLowerCase()) return false;
+        if (clause.to_email && String(m.to_email || "").toLowerCase() !== String(clause.to_email).toLowerCase()) return false;
+        if (clause.message_id) {
+          if (clause.message_id?.in && Array.isArray(clause.message_id.in)) {
+            if (!clause.message_id.in.includes(m.message_id)) return false;
+          } else if (m.message_id !== clause.message_id) {
+            return false;
+          }
+        }
+        if (clause.in_reply_to) {
+          if (clause.in_reply_to?.in && Array.isArray(clause.in_reply_to.in)) {
+            if (!clause.in_reply_to.in.includes(m.in_reply_to)) return false;
+          } else if (m.in_reply_to !== clause.in_reply_to) {
+            return false;
+          }
+        }
+        if (clause.body_text === null && m.body_text !== null && m.body_text !== undefined) return false;
+        if (clause.body_html === null && m.body_html !== null && m.body_html !== undefined) return false;
+        if (clause.sent_at?.gte) {
+          const since = new Date(clause.sent_at.gte).getTime();
           if (new Date(m.sent_at || m.created_at).getTime() < since) return false;
         }
-        if (where?.sent_at?.lte) {
-          const until = new Date(where.sent_at.lte).getTime();
+        if (clause.sent_at?.lte) {
+          const until = new Date(clause.sent_at.lte).getTime();
           if (new Date(m.sent_at || m.created_at).getTime() > until) return false;
         }
-        if (where?.variant_id !== undefined) {
-          if (where.variant_id?.not === null && (m.variant_id === null || m.variant_id === undefined)) return false;
-          else if (typeof where.variant_id === "string" && m.variant_id !== where.variant_id) return false;
+        if (clause.sent_at?.gt) {
+          const after = new Date(clause.sent_at.gt).getTime();
+          if (new Date(m.sent_at || m.created_at).getTime() <= after) return false;
         }
-        if (where?.recipient_id) {
-          if (where.recipient_id?.in && Array.isArray(where.recipient_id.in)) {
-            if (!where.recipient_id.in.includes(m.recipient_id)) return false;
-          } else if (m.recipient_id !== where.recipient_id) {
+        if (clause.variant_id !== undefined) {
+          if (clause.variant_id?.not === null && (m.variant_id === null || m.variant_id === undefined)) return false;
+          else if (typeof clause.variant_id === "string" && m.variant_id !== clause.variant_id) return false;
+        }
+        if (clause.recipient_id !== undefined) {
+          if (clause.recipient_id === null) {
+            if (m.recipient_id !== null && m.recipient_id !== undefined) return false;
+          } else if (clause.recipient_id?.in && Array.isArray(clause.recipient_id.in)) {
+            if (!clause.recipient_id.in.includes(m.recipient_id)) return false;
+          } else if (m.recipient_id !== clause.recipient_id) {
             return false;
           }
         }
+        if (clause.recipient) {
+          const rec = m.recipient_id
+            ? localDevStore.findRecipient((r) => r.id === m.recipient_id)
+            : null;
+          if (clause.recipient.campaign_id && rec?.campaign_id !== clause.recipient.campaign_id) return false;
+        }
+        if (Array.isArray(clause.OR)) {
+          if (!clause.OR.some((sub: any) => matchesEmailMsg(m, sub))) return false;
+        }
+        if (Array.isArray(clause.AND)) {
+          if (!clause.AND.every((sub: any) => matchesEmailMsg(m, sub))) return false;
+        }
         return true;
-      });
-      if (orderBy?.sent_at === "desc" || orderBy?.created_at === "desc") {
+      };
+
+      let items = localDevStore.getEmailMessages((m) => matchesEmailMsg(m, where));
+      if (orderBy?.sent_at === "asc" || orderBy?.created_at === "asc") {
+        items = [...items].sort((a, b) => new Date(a.sent_at || a.created_at || 0).getTime() - new Date(b.sent_at || b.created_at || 0).getTime());
+      } else if (orderBy?.sent_at === "desc" || orderBy?.created_at === "desc") {
         items = [...items].sort((a, b) => new Date(b.sent_at || b.created_at || 0).getTime() - new Date(a.sent_at || a.created_at || 0).getTime());
       }
       if (skip && typeof skip === "number") items = items.slice(skip);
       if (take && typeof take === "number") items = items.slice(0, take);
+      const needsInclude = Boolean(include || select);
+      if (needsInclude) {
+        return items.map((m) => {
+          const rec = m.recipient_id ? localDevStore.findRecipient((r) => r.id === m.recipient_id) : null;
+          const camp = rec?.campaign_id ? localDevStore.findOutreachCampaign((c) => c.id === rec.campaign_id) : null;
+          const acc = m.email_account_id ? localDevStore.findEmailAccount((a) => a.id === m.email_account_id) : null;
+          const lead = m.lead_id ? localDevStore.findLead((l) => l.id === m.lead_id) : null;
+          return {
+            ...m,
+            recipient: rec ? { ...rec, campaign: camp } : null,
+            email_account: acc || null,
+            lead: lead || null,
+          };
+        });
+      }
       return items;
     },
-    findFirst: async ({ where }: any = {}) => {
-      return localDevStore.getEmailMessages((m) => {
-        if (where?.id && m.id !== where.id) return false;
-        if (where?.user_id && m.user_id !== where.user_id) return false;
-        if (where?.direction && m.direction !== where.direction) return false;
-        if (where?.kind && m.kind !== where.kind) return false;
-        if (where?.step_no !== undefined && m.step_no !== where.step_no) return false;
-        if (where?.status && m.status !== where.status) return false;
-        if (where?.reply_category && m.reply_category !== where.reply_category) return false;
-        if (where?.email_account_id && m.email_account_id !== where.email_account_id) return false;
-        if (where?.recipient_id && m.recipient_id !== where.recipient_id) return false;
-        if (where?.message_id) {
-          if (where.message_id?.in && Array.isArray(where.message_id.in)) {
-            if (!where.message_id.in.includes(m.message_id)) return false;
-          } else if (m.message_id !== where.message_id) {
-            return false;
-          }
-        }
-        return true;
-      })[0] || null;
+    findFirst: async (args: any = {}) => {
+      const list = await (this as any).email_messages.findMany({ ...args, take: 1 });
+      return list[0] || null;
+    },
+    findUnique: async ({ where, include, select }: any = {}) => {
+      const list = await (this as any).email_messages.findMany({
+        where: where?.id ? { id: where.id } : where,
+        include,
+        select,
+        take: 1,
+      });
+      return list[0] || null;
     },
     create: async ({ data }: any) => localDevStore.saveEmailMessage(data),
     update: async ({ where, data }: any) => {
       const existing = localDevStore.getEmailMessages((m) => m.id === where.id)[0] || { id: where.id };
       return localDevStore.saveEmailMessage({ ...existing, ...data });
     },
+    updateMany: async ({ where, data }: any = {}) => {
+      const items = await (this as any).email_messages.findMany({ where });
+      for (const item of items) {
+        localDevStore.saveEmailMessage({ ...item, ...data });
+      }
+      return { count: items.length };
+    },
     deleteMany: async ({ where }: any = {}) => {
       return localDevStore.deleteWhere("email_messages", (m) => !where?.user_id || m.user_id === where.user_id);
     },
     count: async ({ where }: any = {}) => {
-      return localDevStore.getEmailMessages((m) => {
-        if (where?.user_id && m.user_id !== where.user_id) return false;
-        if (where?.direction && m.direction !== where.direction) return false;
-        if (where?.kind) {
-          if (where.kind?.in && Array.isArray(where.kind.in)) {
-            if (!where.kind.in.includes(m.kind)) return false;
-          } else if (typeof where.kind === "string" && m.kind !== where.kind) {
-            return false;
-          }
-        }
-        if (where?.reply_category && m.reply_category !== where.reply_category) return false;
-        if (where?.email_account_id && m.email_account_id !== where.email_account_id) return false;
-        if (where?.recipient_id) {
-          if (where.recipient_id?.in && Array.isArray(where.recipient_id.in)) {
-            if (!where.recipient_id.in.includes(m.recipient_id)) return false;
-          } else if (m.recipient_id !== where.recipient_id) {
-            return false;
-          }
-        }
-        if (where?.step_no !== undefined && m.step_no !== where.step_no) return false;
-        if (where?.status && m.status !== where.status) return false;
-        if (where?.sent_at?.gte) {
-          const since = new Date(where.sent_at.gte).getTime();
-          const sent = new Date(m.sent_at || m.created_at).getTime();
-          if (sent < since) return false;
-        }
-        if (where?.sent_at?.lte) {
-          const until = new Date(where.sent_at.lte).getTime();
-          const sent = new Date(m.sent_at || m.created_at).getTime();
-          if (sent > until) return false;
-        }
-        return true;
-      }).length;
+      const items = await (this as any).email_messages.findMany({ where });
+      return items.length;
     },
   };
 
@@ -1438,7 +1496,7 @@ class LocalDevMockDb {
   };
 
   warmup_logs = {
-    findMany: async ({ where, include, take, skip, orderBy }: any = {}) => {
+    findMany: async ({ where, include, select, take, skip, orderBy }: any = {}) => {
       let items = localDevStore.getWarmupLogs((w: any) => {
         if (where?.id && w.id !== where.id) return false;
         if (where?.user_id && w.user_id !== where.user_id) return false;
@@ -1605,6 +1663,8 @@ class LocalDevMockDb {
         if (where?.email_status && l.email_status !== where.email_status) return false;
         if (where?.email === null && l.email !== null && l.email !== undefined) return false;
         if (where?.email?.not === null && (l.email === null || l.email === undefined)) return false;
+        if (typeof where?.email === "string" && String(l.email || "").toLowerCase() !== where.email.toLowerCase()) return false;
+        if (where?.email?.equals && String(l.email || "").toLowerCase() !== String(where.email.equals).toLowerCase()) return false;
         if (where?.id?.in && Array.isArray(where.id.in) && !where.id.in.includes(l.id)) return false;
         if (where?.list_members?.some?.list_id) {
           const listId = where.list_members.some.list_id;
@@ -1615,10 +1675,15 @@ class LocalDevMockDb {
         }
         if (where?.OR && Array.isArray(where.OR)) {
           const matchesAny = where.OR.some((clause: any) => {
+            if (clause.email?.equals && String(l.email || "").toLowerCase() === String(clause.email.equals).toLowerCase()) return true;
+            if (typeof clause.email === "string" && String(l.email || "").toLowerCase() === clause.email.toLowerCase()) return true;
+            if (clause.additional_emails?.has && Array.isArray(l.additional_emails)) {
+              return l.additional_emails.map((e: string) => e.toLowerCase()).includes(String(clause.additional_emails.has).toLowerCase());
+            }
             return Object.entries(clause).every(([field, cond]: [string, any]) => {
               const val = String(l[field] ?? "").toLowerCase();
               const needle = String(cond?.contains ?? "").toLowerCase();
-              return needle ? val.includes(needle) : true;
+              return needle ? val.includes(needle) : false;
             });
           });
           if (!matchesAny) return false;
@@ -1644,6 +1709,19 @@ class LocalDevMockDb {
         if (where?.dedupe_key && l.dedupe_key !== where.dedupe_key) return false;
         if (where?.email === null && l.email !== null && l.email !== undefined) return false;
         if (where?.email?.not === null && (l.email === null || l.email === undefined)) return false;
+        if (typeof where?.email === "string" && String(l.email || "").toLowerCase() !== where.email.toLowerCase()) return false;
+        if (where?.email?.equals && String(l.email || "").toLowerCase() !== String(where.email.equals).toLowerCase()) return false;
+        if (Array.isArray(where?.OR)) {
+          const matchesAny = where.OR.some((clause: any) => {
+            if (clause.email?.equals && String(l.email || "").toLowerCase() === String(clause.email.equals).toLowerCase()) return true;
+            if (typeof clause.email === "string" && String(l.email || "").toLowerCase() === clause.email.toLowerCase()) return true;
+            if (clause.additional_emails?.has && Array.isArray(l.additional_emails)) {
+              return l.additional_emails.map((e: string) => e.toLowerCase()).includes(String(clause.additional_emails.has).toLowerCase());
+            }
+            return false;
+          });
+          if (!matchesAny) return false;
+        }
         return true;
       });
     },
@@ -1676,6 +1754,8 @@ class LocalDevMockDb {
         if (where?.email_status && l.email_status !== where.email_status) return false;
         if (where?.email === null && l.email !== null && l.email !== undefined) return false;
         if (where?.email?.not === null && (l.email === null || l.email === undefined)) return false;
+        if (typeof where?.email === "string" && String(l.email || "").toLowerCase() !== where.email.toLowerCase()) return false;
+        if (where?.email?.equals && String(l.email || "").toLowerCase() !== String(where.email.equals).toLowerCase()) return false;
         if (where?.id?.in && Array.isArray(where.id.in) && !where.id.in.includes(l.id)) return false;
         if (where?.list_members?.some?.list_id) {
           const listId = where.list_members.some.list_id;
@@ -1686,10 +1766,15 @@ class LocalDevMockDb {
         }
         if (where?.OR && Array.isArray(where.OR)) {
           const matchesAny = where.OR.some((clause: any) => {
+            if (clause.email?.equals && String(l.email || "").toLowerCase() === String(clause.email.equals).toLowerCase()) return true;
+            if (typeof clause.email === "string" && String(l.email || "").toLowerCase() === clause.email.toLowerCase()) return true;
+            if (clause.additional_emails?.has && Array.isArray(l.additional_emails)) {
+              return l.additional_emails.map((e: string) => e.toLowerCase()).includes(String(clause.additional_emails.has).toLowerCase());
+            }
             return Object.entries(clause).every(([field, cond]: [string, any]) => {
               const val = String(l[field] ?? "").toLowerCase();
               const needle = String(cond?.contains ?? "").toLowerCase();
-              return needle ? val.includes(needle) : true;
+              return needle ? val.includes(needle) : false;
             });
           });
           if (!matchesAny) return false;
@@ -2563,6 +2648,106 @@ class LocalDevMockDb {
         }
         return true;
       }).length,
+  };
+
+  scheduled_replies = {
+    findMany: async ({ where, include, select, take, skip, orderBy }: any = {}) => {
+      const matches = (r: any, clause: any): boolean => {
+        if (!clause) return true;
+        if (clause.id && r.id !== clause.id) return false;
+        if (clause.user_id && r.user_id !== clause.user_id) return false;
+        if (clause.recipient_id !== undefined) {
+          if (clause.recipient_id === null && r.recipient_id != null) return false;
+          if (typeof clause.recipient_id === "string" && r.recipient_id !== clause.recipient_id) return false;
+        }
+        if (clause.lead_id && r.lead_id !== clause.lead_id) return false;
+        if (clause.email_account_id && r.email_account_id !== clause.email_account_id) return false;
+        if (clause.to_email && String(r.to_email || "").toLowerCase() !== String(clause.to_email).toLowerCase()) return false;
+        if (clause.sent_message_id && r.sent_message_id !== clause.sent_message_id) return false;
+        if (clause.status) {
+          if (clause.status?.in && Array.isArray(clause.status.in)) {
+            if (!clause.status.in.includes(r.status)) return false;
+          } else if (typeof clause.status === "string" && r.status !== clause.status) {
+            return false;
+          }
+        }
+        if (clause.scheduled_for?.lte) {
+          if (!r.scheduled_for || new Date(r.scheduled_for).getTime() > new Date(clause.scheduled_for.lte).getTime()) return false;
+        }
+        if (clause.scheduled_for?.lt) {
+          if (!r.scheduled_for || new Date(r.scheduled_for).getTime() >= new Date(clause.scheduled_for.lt).getTime()) return false;
+        }
+        if (clause.sending_started_at?.lt) {
+          if (!r.sending_started_at || new Date(r.sending_started_at).getTime() >= new Date(clause.sending_started_at.lt).getTime()) return false;
+        }
+        if (Array.isArray(clause.OR)) {
+          if (!clause.OR.some((sub: any) => matches(r, sub))) return false;
+        }
+        return true;
+      };
+      let items = localDevStore.getScheduledReplies((r) => matches(r, where));
+      if (orderBy?.scheduled_for === "asc") {
+        items = [...items].sort((a, b) => new Date(a.scheduled_for || 0).getTime() - new Date(b.scheduled_for || 0).getTime());
+      } else if (orderBy?.scheduled_for === "desc") {
+        items = [...items].sort((a, b) => new Date(b.scheduled_for || 0).getTime() - new Date(a.scheduled_for || 0).getTime());
+      } else if (orderBy?.created_at === "asc") {
+        items = [...items].sort((a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime());
+      }
+      if (skip && typeof skip === "number") items = items.slice(skip);
+      if (take && typeof take === "number") items = items.slice(0, take);
+      if (include) {
+        return items.map((r) => ({
+          ...r,
+          email_account: r.email_account_id ? localDevStore.findEmailAccount((a) => a.id === r.email_account_id) : null,
+          recipient: r.recipient_id ? localDevStore.findRecipient((rec) => rec.id === r.recipient_id) : null,
+        }));
+      }
+      return items;
+    },
+    findFirst: async (args: any = {}) => {
+      const list = await (this as any).scheduled_replies.findMany({ ...args, take: 1 });
+      return list[0] || null;
+    },
+    findUnique: async ({ where, include }: any = {}) => {
+      const list = await (this as any).scheduled_replies.findMany({ where, include, take: 1 });
+      return list[0] || null;
+    },
+    create: async ({ data }: any) => localDevStore.saveScheduledReply(data),
+    update: async ({ where, data }: any) => {
+      const existing = localDevStore.findScheduledReply((r) => r.id === where.id) || { id: where.id };
+      return localDevStore.saveScheduledReply({ ...existing, ...data });
+    },
+    updateMany: async ({ where, data }: any = {}) => {
+      const items = localDevStore.getScheduledReplies((r) => {
+        if (where?.id && r.id !== where.id) return false;
+        if (where?.user_id && r.user_id !== where.user_id) return false;
+        if (where?.recipient_id && r.recipient_id !== where.recipient_id) return false;
+        if (where?.to_email && String(r.to_email || "").toLowerCase() !== String(where.to_email).toLowerCase()) return false;
+        if (where?.status) {
+          if (where.status?.in && Array.isArray(where.status.in)) {
+            if (!where.status.in.includes(r.status)) return false;
+          } else if (typeof where.status === "string" && r.status !== where.status) {
+            return false;
+          }
+        }
+        return true;
+      });
+      for (const item of items) {
+        localDevStore.saveScheduledReply({ ...item, ...data });
+      }
+      return { count: items.length };
+    },
+    deleteMany: async ({ where }: any = {}) => {
+      return localDevStore.deleteWhere("scheduled_replies", (r) => {
+        if (where?.id && r.id !== where.id) return false;
+        if (where?.user_id && r.user_id !== where.user_id) return false;
+        return true;
+      });
+    },
+    count: async ({ where }: any = {}) => {
+      const items = await (this as any).scheduled_replies.findMany({ where });
+      return items.length;
+    },
   };
 
   $queryRaw = async () => [{ 1: 1 }];

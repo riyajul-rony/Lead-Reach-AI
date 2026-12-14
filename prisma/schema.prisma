@@ -235,9 +235,19 @@ enum MessageKind {
 }
 
 enum MessageStatus {
+  sending
   sent
   failed
   received
+}
+
+enum ScheduledReplyStatus {
+  scheduled
+  sending
+  sent
+  held
+  cancelled
+  failed
 }
 
 enum ReplyCategory {
@@ -383,6 +393,7 @@ model users {
   workspace_legal_acknowledgements  workspace_legal_acknowledgements[]
   account_limit_history             account_limit_history[]
   outreach_templates                outreach_templates[]
+  scheduled_replies                 scheduled_replies[]
 
   @@index([created_at(sort: Desc)])
   @@index([role, status])
@@ -550,6 +561,7 @@ model email_accounts {
   last_error                 String?
   last_polled_at             DateTime?          @db.Timestamptz
   last_imap_uid              Int?
+  last_imap_uidvalidity      BigInt?
   imap_check_status          String?
   imap_checked_at            DateTime?          @db.Timestamptz
   imap_check_error           String?
@@ -586,6 +598,7 @@ model email_accounts {
   warmup_sent_logs    warmup_logs[]        @relation("WarmupSentLogs")
   warmup_received_logs warmup_logs[]       @relation("WarmupReceivedLogs")
   limit_history       account_limit_history[]
+  scheduled_replies   scheduled_replies[]
 
   @@unique([user_id, from_email])
   @@index([user_id])
@@ -805,8 +818,10 @@ model leads {
 
   user          users          @relation(fields: [user_id], references: [id], onDelete: Cascade)
   search        lead_searches? @relation(fields: [search_id], references: [id], onDelete: SetNull)
-  recipients    campaign_recipients[]
-  list_members  lead_list_members[]
+  recipients       campaign_recipients[]
+  list_members     lead_list_members[]
+  email_messages   email_messages[]
+  scheduled_replies scheduled_replies[]
 
   @@unique([user_id, dedupe_key])
   @@index([user_id, search_id])
@@ -1064,6 +1079,7 @@ model campaign_recipients {
   variant             campaign_variants? @relation(fields: [variant_id], references: [id], onDelete: SetNull)
   messages            email_messages[]
   tracking_events     tracking_events[]
+  scheduled_replies   scheduled_replies[]
 
   @@unique([campaign_id, email])
   @@unique([campaign_id, lead_id])
@@ -1080,6 +1096,7 @@ model email_messages {
   id               String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   user_id          String           @db.Uuid
   recipient_id     String?          @db.Uuid
+  lead_id          String?          @db.Uuid
   email_account_id String           @db.Uuid
   variant_id       String?          @db.Uuid
   direction        MessageDirection
@@ -1087,30 +1104,76 @@ model email_messages {
   step_no          Int              @default(0)
   message_id       String
   in_reply_to      String?
+  references       String?          @db.Text
+  from_email       String?
+  to_email         String?
   subject          String?
   snippet          String?          @db.VarChar(200)
   body_text        String?          @db.Text
+  body_html        String?          @db.Text
   headers          Json?
+  imap_uid         Int?
+  scheduled_reply_id String?        @db.Uuid
   status                    MessageStatus
   reply_category            ReplyCategory?
   reply_category_confidence Float?
   reply_category_source     String?
+  sending_started_at        DateTime?        @db.Timestamptz
   sent_at                   DateTime?        @db.Timestamptz
   error                     String?
   created_at                DateTime         @default(now()) @db.Timestamptz
 
   user             users                @relation(fields: [user_id], references: [id], onDelete: Cascade)
   recipient        campaign_recipients? @relation(fields: [recipient_id], references: [id], onDelete: Cascade)
+  lead             leads?               @relation(fields: [lead_id], references: [id], onDelete: SetNull)
   email_account    email_accounts       @relation(fields: [email_account_id], references: [id], onDelete: Cascade)
   variant          campaign_variants?   @relation(fields: [variant_id], references: [id], onDelete: SetNull)
 
   @@unique([email_account_id, message_id])
   @@index([recipient_id])
+  @@index([lead_id])
   @@index([email_account_id, sent_at])
   @@index([variant_id])
   @@index([user_id, direction, status])
   @@index([user_id, direction, sent_at])
   @@index([user_id, direction, reply_category])
+  @@index([user_id, from_email])
+  @@index([user_id, message_id])
+  @@index([in_reply_to])
+}
+
+model scheduled_replies {
+  id                  String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id             String               @db.Uuid
+  recipient_id        String?              @db.Uuid
+  lead_id             String?              @db.Uuid
+  email_account_id    String               @db.Uuid
+  reply_to_message_id String?              @db.Uuid
+  to_email            String
+  subject             String
+  body_text           String               @db.Text
+  in_reply_to         String?
+  references          String?              @db.Text
+  scheduled_for       DateTime             @db.Timestamptz
+  user_timezone       String               @default("UTC")
+  status              ScheduledReplyStatus @default(scheduled)
+  hold_reason         String?
+  error               String?
+  sent_message_id     String?              @unique
+  sending_started_at  DateTime?            @db.Timestamptz
+  sent_at             DateTime?            @db.Timestamptz
+  created_at          DateTime             @default(now()) @db.Timestamptz
+  updated_at          DateTime             @updatedAt @db.Timestamptz
+
+  user          users                @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  recipient     campaign_recipients? @relation(fields: [recipient_id], references: [id], onDelete: SetNull)
+  lead          leads?               @relation(fields: [lead_id], references: [id], onDelete: SetNull)
+  email_account email_accounts       @relation(fields: [email_account_id], references: [id], onDelete: Cascade)
+
+  @@index([status, scheduled_for])
+  @@index([user_id, recipient_id, status])
+  @@index([user_id, to_email, status])
+  @@index([user_id, status, scheduled_for])
 }
 
 model campaign_steps {

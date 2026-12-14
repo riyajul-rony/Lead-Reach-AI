@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/server/db";
+import { holdScheduledRepliesForLeadEvent } from "@/server/email/scheduled-reply-hold";
 
 async function processUnsubscribe(token: string) {
   const recipient = await db.campaign_recipients.findFirst({
@@ -34,6 +35,13 @@ async function processUnsubscribe(token: string) {
       },
     });
   }
+
+  await holdScheduledRepliesForLeadEvent({
+    userId: recipient.user_id,
+    email: recipient.email,
+    recipientId: recipient.id,
+    event: "unsubscribed",
+  }).catch(() => null);
 
   return {
     success: true,

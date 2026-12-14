@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { CheckCircle2, ShieldCheck, AlertCircle } from "lucide-react";
 import { db } from "@/server/db";
+import { holdScheduledRepliesForLeadEvent } from "@/server/email/scheduled-reply-hold";
 
 export const metadata: Metadata = {
   title: "Unsubscribe Confirmation",
@@ -50,6 +51,13 @@ export default async function UnsubscribePage({
         },
       });
     }
+
+    await holdScheduledRepliesForLeadEvent({
+      userId: recipient.user_id,
+      email: recipient.email,
+      recipientId: recipient.id,
+      event: "unsubscribed",
+    }).catch(() => null);
   }
 
   return (

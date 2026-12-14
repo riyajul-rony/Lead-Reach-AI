@@ -16,6 +16,7 @@ import { generateOutreachEmail } from "@/server/ai/outreach-generator";
 import { assertLimit } from "@/server/billing/limits";
 import { trackUsageIncrement } from "@/server/billing/usage-tracker";
 import { buildEmailMultipartBodies, calculateRandomJitterSec, dispatchEmailTransport } from "@/server/email/sending-engine";
+import { buildPreviewSnippet, sanitizeInboundEmailHtml } from "@/server/email/inbox-content";
 import { selectVariantForRecipient } from "@/server/email/variant-service";
 import { resolveTrackingBaseUrl } from "@/server/email/tracking-domain-service";
 import { resolveUserWorkspaceBusinessAddress } from "@/server/workspace/settings";
@@ -649,11 +650,14 @@ export async function sendSingleRecipientFollowup(
 
     const messageId = transportResult.messageId;
 
+    const looksLikeUserHtml = /<(?:html|body|p|div|br|table|a|span)\b/i.test(finalBody);
+
     // 5. Record message and update recipient step
     await db.email_messages.create({
       data: {
         user_id: recipient.user_id,
         recipient_id: recipient.id,
+        lead_id: recipient.lead_id || null,
         email_account_id: account.id,
         variant_id: selectedVariantId,
         direction: "out",
@@ -661,8 +665,13 @@ export async function sendSingleRecipientFollowup(
         step_no: step.step_no,
         message_id: messageId,
         in_reply_to: threadHeader || null,
+        references: threadHeader || null,
+        from_email: account.from_email,
+        to_email: recipient.email,
         subject: finalSubject,
-        snippet: finalBody.slice(0, 150),
+        snippet: buildPreviewSnippet(plainTextBody || finalBody, 150) || finalBody.slice(0, 150),
+        body_text: plainTextBody || finalBody,
+        body_html: looksLikeUserHtml ? sanitizeInboundEmailHtml(finalBody) || null : null,
         status: "sent",
         sent_at: now,
       },
