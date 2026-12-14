@@ -1690,6 +1690,7 @@ class LocalDevMockDb {
         if (where?.source && l.source !== where.source) return false;
         if (where?.status && l.status !== where.status) return false;
         if (where?.email_status && l.email_status !== where.email_status) return false;
+        if (where?.email_verification_status && l.email_verification_status !== where.email_verification_status) return false;
         if (where?.email === null && l.email !== null && l.email !== undefined) return false;
         if (where?.email?.not === null && (l.email === null || l.email === undefined)) return false;
         if (typeof where?.email === "string" && String(l.email || "").toLowerCase() !== where.email.toLowerCase()) return false;
@@ -1781,6 +1782,7 @@ class LocalDevMockDb {
         if (where?.source && l.source !== where.source) return false;
         if (where?.status && l.status !== where.status) return false;
         if (where?.email_status && l.email_status !== where.email_status) return false;
+        if (where?.email_verification_status && l.email_verification_status !== where.email_verification_status) return false;
         if (where?.email === null && l.email !== null && l.email !== undefined) return false;
         if (where?.email?.not === null && (l.email === null || l.email === undefined)) return false;
         if (typeof where?.email === "string" && String(l.email || "").toLowerCase() !== where.email.toLowerCase()) return false;

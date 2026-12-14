@@ -6,6 +6,7 @@ import {
   getMaskedApifyToken,
   getApifyConfigStatus,
 } from "@/server/providers/leads/apify/config";
+import { getReacherAdminConfig } from "@/server/providers/leads/reacher";
 import { Button } from "@/components/ui/button";
 import { ApifyAdminForm } from "./apify-admin-form";
 
@@ -19,10 +20,11 @@ export const metadata = {
 export default async function AdminApifyPage() {
   await requirePermission("settings.manage");
 
-  const [status, maskedToken, settings] = await Promise.all([
+  const [status, maskedToken, settings, reacher] = await Promise.all([
     getApifyConfigStatus(),
     getMaskedApifyToken(),
     getApifySettings(),
+    getReacherAdminConfig(),
   ]);
 
   const hasEncryptionKey = Boolean(
@@ -60,6 +62,7 @@ export default async function AdminApifyPage() {
         initialLastTest={status.lastTest || null}
         initialMaskedToken={maskedToken}
         initialSettings={settings}
+        initialReacher={reacher}
         hasEncryptionKey={hasEncryptionKey}
       />
     </div>

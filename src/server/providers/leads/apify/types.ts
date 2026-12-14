@@ -25,7 +25,7 @@ export interface ApifyKeyRecord {
 export interface ApifyActorConfig {
   google_maps: string; // "kaix/google-maps-places-scraper"
   meta_ads: string; // "igolaizola/facebook-ad-library-scraper"
-  b2b_leads: string; // "disarming_screw-owner/1-2-000-leads-apollo-scraper-replacement-b2b-b2c-leads"
+  b2b_leads: string; // "pipelinelabs/lead-scraper-apollo-zoominfo-lusha"
 }
 
 export interface ApifyGlobalLimits {
@@ -40,7 +40,7 @@ export interface ApifyGlobalLimits {
 export interface ApifyUnitPrices {
   google_maps: number; // cost per place estimate (~$0.00008)
   meta_ads: number; // cost per ad estimate (~$0.0008)
-  b2b_leads: number; // cost per lead estimate (~$0.002)
+  b2b_leads: number; // cost per lead estimate (~$0.0008 / $0.80 per 1k)
 }
 
 export interface ApifySettings {

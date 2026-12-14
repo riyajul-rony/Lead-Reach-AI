@@ -16,6 +16,7 @@ interface LeadSearchItem {
 
 interface LeadSearchPickerProps {
   initialSearchId?: string;
+  initialOnlyVerified?: boolean;
   onValidated: (result: {
     recipients: any[];
     summary: {
@@ -35,6 +36,7 @@ interface LeadSearchPickerProps {
 
 export function LeadSearchPicker({
   initialSearchId,
+  initialOnlyVerified = false,
   onValidated,
   isProcessing,
   skipInitialAutoLoad = false,
@@ -48,6 +50,7 @@ export function LeadSearchPicker({
   // Filters
   const [onlyWithEmail, setOnlyWithEmail] = useState(true);
   const [onlyEnriched, setOnlyEnriched] = useState(false);
+  const [onlyVerified, setOnlyVerified] = useState(initialOnlyVerified);
 
   useEffect(() => {
     fetchSearches();
@@ -66,7 +69,7 @@ export function LeadSearchPicker({
           : json.data.searches.find((s: any) => (s.found_count ?? 0) > 0)?.id || json.data.searches[0]?.id || "";
         setSelectedSearchId(targetId);
         if (targetId && !skipInitialAutoLoad) {
-          triggerValidation(targetId, onlyWithEmail, onlyEnriched, json.data.searches);
+          triggerValidation(targetId, onlyWithEmail, onlyEnriched, onlyVerified, json.data.searches);
         }
       }
     } catch {
@@ -80,6 +83,7 @@ export function LeadSearchPicker({
     searchId: string,
     withEmail: boolean,
     enriched: boolean,
+    verifiedOnly = onlyVerified,
     currentSearches = searches
   ) => {
     if (!searchId) return;
@@ -101,6 +105,7 @@ export function LeadSearchPicker({
           searchId,
           onlyWithEmail: withEmail,
           onlyEnriched: enriched,
+          onlyVerified: verifiedOnly,
         }),
       });
 
@@ -197,7 +202,7 @@ export function LeadSearchPicker({
           onChange={(e) => {
             const newId = e.target.value;
             setSelectedSearchId(newId);
-            triggerValidation(newId, onlyWithEmail, onlyEnriched);
+            triggerValidation(newId, onlyWithEmail, onlyEnriched, onlyVerified);
           }}
           className="input w-full text-xs"
         >
@@ -254,7 +259,7 @@ export function LeadSearchPicker({
               onChange={(e) => {
                 const val = e.target.checked;
                 setOnlyWithEmail(val);
-                triggerValidation(selectedSearchId, val, onlyEnriched);
+                triggerValidation(selectedSearchId, val, onlyEnriched, onlyVerified);
               }}
               className="checkbox checkbox-sm"
             />
@@ -268,11 +273,25 @@ export function LeadSearchPicker({
               onChange={(e) => {
                 const val = e.target.checked;
                 setOnlyEnriched(val);
-                triggerValidation(selectedSearchId, onlyWithEmail, val);
+                triggerValidation(selectedSearchId, onlyWithEmail, val, onlyVerified);
               }}
               className="checkbox checkbox-sm"
             />
             <span>Only enriched leads</span>
+          </label>
+
+          <label className="flex items-center gap-2 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={onlyVerified}
+              onChange={(e) => {
+                const val = e.target.checked;
+                setOnlyVerified(val);
+                triggerValidation(selectedSearchId, onlyWithEmail, onlyEnriched, val);
+              }}
+              className="checkbox checkbox-sm"
+            />
+            <span>Only verified emails</span>
           </label>
         </div>
       </div>

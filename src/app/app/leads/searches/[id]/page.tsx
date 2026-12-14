@@ -11,6 +11,7 @@ import { db } from "@/server/db";
 import { requireUser } from "@/server/auth/guards";
 import { isPrismaInvalidUuidError, shouldRejectInvalidUuid } from "@/lib/route-id";
 import { BatchEnrichButton, SingleLeadEnrichButton } from "@/components/leads/lead-enrichment-actions";
+import { EmailVerificationBadge } from "@/components/leads/email-verification-badge";
 import { PastSearchExportButton } from "@/components/leads/past-search-export-button";
 import { SaveSearchToListButton } from "@/components/leads/save-search-to-list-button";
 import { Pagination } from "@/components/pagination";
@@ -65,6 +66,9 @@ export default async function SearchRunDetailPage({
           email: true,
           email_type: true,
           email_status: true,
+          email_verification_status: true,
+          email_verification_provider: true,
+          email_verified_at: true,
           email_source: true,
           additional_emails: true,
           phone: true,
@@ -201,17 +205,11 @@ export default async function SearchRunDetailPage({
                               {l.email_type}
                             </Badge>
                           )}
-                          <Badge
-                            variant={l.email_status === "valid" ? "success" : "neutral"}
-                            size="sm"
-                            className="text-[10px] py-0 px-1"
-                          >
-                            {l.email_status === "valid"
-                              ? "verified"
-                              : l.email_source === "web_scrape"
-                                ? "website · unverified"
-                                : "unverified"}
-                          </Badge>
+                          <EmailVerificationBadge
+                            verificationStatus={l.email_verification_status}
+                            emailStatus={l.email_status}
+                            emailSource={l.email_source}
+                          />
                         </div>
                       ) : (
                         <span className="text-subtle italic">None</span>

@@ -138,6 +138,11 @@ export function formatLeadRecord(r: any, locationHint = "") {
     company_name: name,
     email: ranked.primaryEmail || r.email || undefined,
     email_status: r.email_status || undefined,
+    email_verification_status: r.email_verification_status || undefined,
+    email_verification_provider: r.email_verification_provider || undefined,
+    email_verified_at: r.email_verified_at
+      ? new Date(r.email_verified_at).toISOString()
+      : undefined,
     email_type: r.email_type || ranked.emailType || undefined,
     email_source: r.email_source || r.extra?.email_source || undefined,
     additional_emails: ranked.additionalEmails,
@@ -152,6 +157,8 @@ export function formatLeadRecord(r: any, locationHint = "") {
     company_location: loc,
     address: r.address || loc,
     city: r.city || locationHint,
+    state: r.state || r.extra?.person_state || undefined,
+    country: r.country || r.extra?.person_country || undefined,
 
     // 11-14 Founder details
     founder_name: founderName,

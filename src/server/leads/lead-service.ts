@@ -11,6 +11,9 @@ export const LEAD_TABLE_SELECT = {
   company_name: true,
   email: true,
   email_status: true,
+  email_verification_status: true,
+  email_verification_provider: true,
+  email_verified_at: true,
   email_source: true,
   additional_emails: true,
   phone: true,
@@ -101,6 +104,15 @@ export function buildLeadWhereClause(
     where.email = { not: null };
   } else if (params.emailStatus === "missing_email") {
     where.email = null;
+  } else if (
+    params.emailStatus &&
+    ["verified", "catch_all", "unverified"].includes(params.emailStatus)
+  ) {
+    if (params.emailStatus === "unverified") {
+      where.email_verification_status = null;
+    } else {
+      where.email_verification_status = params.emailStatus;
+    }
   } else if (
     params.emailStatus &&
     ["valid", "risky", "invalid", "unknown"].includes(params.emailStatus)

@@ -1,4 +1,4 @@
-import { startActorRun, getActorRun, fetchDatasetItems, logApifyUsage } from "./client";
+import { runActorSyncGetDatasetItems, logApifyUsage } from "./client";
 import { getApifySettings } from "./config";
 import { withApifyKeyPool } from "./pool-service";
 import type { RawLead } from "../types";
@@ -14,14 +14,30 @@ import {
   resolveCompanyMetadataFromSource,
   type LinkedInCompanyIdentity,
 } from "@/lib/linkedin-company";
+import {
+  PIPELINE_LABS_ACTOR_ID,
+  PIPELINE_LABS_ALLOWED_SENIORITY,
+  PIPELINE_LABS_ALLOWED_SIZES,
+  US_STATE_CODE_TO_FULL_NAME,
+  US_STATE_NAME_TO_CODE,
+  cleanCompanyName,
+  matchPipelineLabsIndustry,
+  normalizeCountryFullName,
+  normalizeStateFullName,
+} from "@/lib/pipeline-labs";
 
-export const DEFAULT_B2B_ACTOR_ID =
-  "disarming_screw-owner/1-2-000-leads-apollo-scraper-replacement-b2b-b2c-leads";
+export const DEFAULT_B2B_ACTOR_ID = PIPELINE_LABS_ACTOR_ID;
+
+export const ALLOWED_US_STATES = new Set(Object.values(US_STATE_NAME_TO_CODE));
+
+export const PIPELINE_LABS_SENIORITY_ENUM = PIPELINE_LABS_ALLOWED_SENIORITY;
+export const PIPELINE_LABS_SIZE_ENUM = PIPELINE_LABS_ALLOWED_SIZES;
 
 export interface B2BLeadsSearchOptions {
   jobTitles?: string[];
   seniority?: string[];
   industry?: string;
+  industries?: string[];
   keywords?: string;
   companyDescriptions?: string[];
   location?: string;
@@ -37,76 +53,54 @@ export interface B2BLeadsSearchOptions {
 }
 
 export interface B2BLeadRecord {
+  firstName?: string;
+  lastName?: string;
+  fullName?: string;
   name?: string;
+  title?: string;
   jobTitle?: string;
   seniority?: string;
   companyName: string;
   companyDomain?: string;
+  companyIndustry?: string;
+  companySize?: string;
+  companyDescription?: string;
+  companyLinkedinUrl?: string;
   email?: string;
   emailStatus?: string;
   phone?: string;
   linkedinUrl?: string;
-  companyLinkedinUrl?: string;
+  personCity?: string;
+  personState?: string;
+  personCountry?: string;
   location?: string;
   industry?: string;
-  companySize?: string;
+  technologies?: string[];
+  annualRevenue?: string;
 }
 
-export const US_STATE_NAME_TO_CODE: Record<string, string> = {
-  alabama: "AL", alaska: "AK", arizona: "AZ", arkansas: "AR", california: "CA",
-  colorado: "CO", connecticut: "CT", delaware: "DE", florida: "FL", georgia: "GA",
-  hawaii: "HI", idaho: "ID", illinois: "IL", indiana: "IN", iowa: "IA",
-  kansas: "KS", kentucky: "KY", louisiana: "LA", maine: "ME", maryland: "MD",
-  massachusetts: "MA", michigan: "MI", minnesota: "MN", mississippi: "MS", missouri: "MO",
-  montana: "MT", nebraska: "NE", nevada: "NV", "new hampshire": "NH", "new jersey": "NJ",
-  "new mexico": "NM", "new york": "NY", "north carolina": "NC", "north dakota": "ND", ohio: "OH",
-  oklahoma: "OK", oregon: "OR", pennsylvania: "PA", "rhode island": "RI", "south carolina": "SC",
-  "south dakota": "SD", tennessee: "TN", texas: "TX", utah: "UT", vermont: "VT",
-  virginia: "VA", washington: "WA", "west virginia": "WV", wisconsin: "WI", wyoming: "WY",
-};
-
-export const ALLOWED_US_STATES = new Set(Object.values(US_STATE_NAME_TO_CODE));
-
-export const US_STATE_CODE_TO_NAME: Record<string, string> = Object.entries(
-  US_STATE_NAME_TO_CODE
-).reduce((acc, [name, code]) => {
-  acc[code] = name;
-  return acc;
-}, {} as Record<string, string>);
-
-export const AGENTICDATA_ALLOWED_SENIORITY = [
-  "founder",
-  "owner",
-  "c_suite",
-  "director",
-  "partner",
-  "vp",
-  "manager",
-  "senior",
-  "entry",
-] as const;
-
-export const AGENTICDATA_ALLOWED_SIZES = [
-  "1-10",
-  "11-50",
-  "51-200",
-  "201-500",
-  "501-1000",
-  "1001-5000",
-  "5001-10000",
-  "10001+",
-] as const;
+/**
+ * Normalizes user state input (e.g. "New York", "NY", "Texas", "TX") into a 2-letter US state code.
+ */
+export function normalizeStateCode(input?: string): string | undefined {
+  if (!input) return undefined;
+  const clean = input.trim().toLowerCase();
+  if (ALLOWED_US_STATES.has(clean.toUpperCase())) {
+    return clean.toUpperCase();
+  }
+  return US_STATE_NAME_TO_CODE[clean];
+}
 
 /**
- * Maps user-selected seniority levels to AgenticData allowed enum values.
+ * Maps user-selected seniority levels to Pipeline Labs allowed `seniorityIncludes` enum values.
  */
-export function mapAgenticDataSeniority(seniority?: string[]): string[] | undefined {
+export function mapPipelineLabsSeniority(seniority?: string[]): string[] | undefined {
   if (!seniority || seniority.length === 0) return undefined;
   const map: Record<string, string[]> = {
-    founder: ["founder"],
+    founder: ["owner", "c_suite"],
     owner: ["owner"],
-    cxo: ["c_suite", "founder"],
-    "founder/cxo": ["founder", "c_suite"],
+    cxo: ["c_suite", "owner"],
+    "founder/cxo": ["c_suite", "owner"],
     c_level: ["c_suite"],
     c_suite: ["c_suite"],
     director: ["director"],
@@ -117,14 +111,17 @@ export function mapAgenticDataSeniority(seniority?: string[]): string[] | undefi
     staff: ["senior"],
     senior: ["senior"],
     entry: ["entry"],
-    trainee: ["entry"],
+    intern: ["intern"],
+    trainee: ["intern"],
   };
 
   const result: string[] = [];
   for (const s of seniority) {
     if (!s) continue;
     const clean = s.toLowerCase().trim();
-    const mapped = map[clean] || (AGENTICDATA_ALLOWED_SENIORITY.includes(clean as any) ? [clean] : undefined);
+    const mapped =
+      map[clean] ||
+      (PIPELINE_LABS_ALLOWED_SENIORITY.includes(clean as any) ? [clean] : undefined);
     if (mapped) result.push(...mapped);
   }
 
@@ -133,9 +130,9 @@ export function mapAgenticDataSeniority(seniority?: string[]): string[] | undefi
 }
 
 /**
- * Maps free-form company size strings to AgenticData headcount bands.
+ * Maps free-form or UI company size strings to Pipeline Labs `companySizeIncludes` enum values.
  */
-export function mapAgenticDataCompanySize(size?: string | string[]): string[] | undefined {
+export function mapPipelineLabsCompanySize(size?: string | string[]): string[] | undefined {
   if (!size) return undefined;
   const sizes = Array.isArray(size) ? size : [size];
   const result: string[] = [];
@@ -147,27 +144,40 @@ export function mapAgenticDataCompanySize(size?: string | string[]): string[] | 
 
     if (clean === "1-10" || clean === "1 to 10" || clean === "seed") {
       result.push("1-10");
-    } else if (clean === "11-20" || clean === "11-25" || clean === "11 to 25" || clean === "11-50" || clean === "small") {
+    } else if (
+      clean === "11-20" ||
+      clean === "11-25" ||
+      clean === "11 to 25" ||
+      clean === "11-50" ||
+      clean === "small" ||
+      clean === "21-50" ||
+      clean === "26-50" ||
+      clean === "26 to 50"
+    ) {
       result.push("11-50");
-    } else if (clean === "21-50" || clean === "26-50" || clean === "26 to 50") {
-      result.push("11-50");
-    } else if (clean === "51-100" || clean === "51 to 100" || clean === "51-200" || clean === "medium") {
-      result.push("51-200");
-    } else if (clean === "101-200" || clean === "101-250" || clean === "101 to 250") {
+    } else if (
+      clean === "51-100" ||
+      clean === "51 to 100" ||
+      clean === "51-200" ||
+      clean === "medium" ||
+      clean === "101-200" ||
+      clean === "101-250" ||
+      clean === "101 to 250"
+    ) {
       result.push("51-200");
     } else if (clean === "201-500" || clean === "251 to 500" || clean === "251-500" || clean === "mid-market") {
       result.push("201-500");
     } else if (clean === "501-1000" || clean === "501 to 1000") {
       result.push("501-1000");
     } else if (clean === "1000+") {
-      result.push("1001-5000", "10001+");
+      result.push("1001-5000", "5001-10000", "10001+");
     } else if (clean === "1001-5000" || clean === "1001-2000" || clean === "2001-5000") {
       result.push("1001-5000");
     } else if (clean === "5001-10000" || clean === "5000+") {
       result.push("5001-10000");
     } else if (clean === "10000+" || clean === "10001+") {
       result.push("10001+");
-    } else if (AGENTICDATA_ALLOWED_SIZES.includes(clean as any)) {
+    } else if (PIPELINE_LABS_ALLOWED_SIZES.includes(clean as any)) {
       result.push(clean);
     }
   }
@@ -177,15 +187,71 @@ export function mapAgenticDataCompanySize(size?: string | string[]): string[] | 
 }
 
 /**
- * Normalizes user state input (e.g. "New York", "NY", "Texas", "TX") into a 2-letter state code.
+ * Resolves user-supplied industries against the strict 93-item Pipeline Labs enum.
+ * Any term that does not match a valid enum value (e.g., "Dental", "SaaS") is routed
+ * automatically into `companyKeywordIncludes` so Apify schema validation never fails.
  */
-export function normalizeStateCode(input?: string): string | undefined {
-  if (!input) return undefined;
-  const clean = input.trim().toLowerCase();
-  if (ALLOWED_US_STATES.has(clean.toUpperCase())) {
-    return clean.toUpperCase();
+export function resolveIndustryAndKeywords(
+  industryInput?: string | string[],
+  keywordInputs?: string[]
+): {
+  companyIndustryIncludes: string[];
+  companyKeywordIncludes: string[];
+} {
+  const rawIndustries = Array.isArray(industryInput)
+    ? industryInput
+    : typeof industryInput === "string"
+    ? industryInput.split(",")
+    : [];
+
+  const matchedIndustries: string[] = [];
+  const routedKeywords: string[] = [];
+
+  for (const raw of rawIndustries) {
+    if (typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const matched = matchPipelineLabsIndustry(trimmed);
+    if (matched) {
+      matchedIndustries.push(matched);
+    } else {
+      routedKeywords.push(trimmed);
+    }
   }
-  return US_STATE_NAME_TO_CODE[clean];
+
+  const rawKeywords = Array.isArray(keywordInputs) ? keywordInputs : [];
+  for (const kw of rawKeywords) {
+    if (typeof kw !== "string") continue;
+    for (const part of kw.split(",")) {
+      const trimmed = part.trim();
+      if (trimmed) routedKeywords.push(trimmed);
+    }
+  }
+
+  return {
+    companyIndustryIncludes: Array.from(new Set(matchedIndustries)),
+    companyKeywordIncludes: Array.from(new Set(routedKeywords)),
+  };
+}
+
+/**
+ * Normalizes a LinkedIn person/company URL for reliable deduplication.
+ */
+export function normalizeLinkedInUrl(raw?: string | null): string | undefined {
+  if (!raw || typeof raw !== "string") return undefined;
+  let trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (!/^https?:\/\//i.test(trimmed)) {
+    trimmed = `https://${trimmed}`;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (!parsed.hostname.toLowerCase().includes("linkedin.com")) return undefined;
+    const path = parsed.pathname.replace(/\/+$/, "").toLowerCase();
+    return `https://www.linkedin.com${path}`;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -199,12 +265,13 @@ export function filterOrPrioritizeByLocation(
     return { items: items || [], filteredOutCount: 0 };
   }
 
-  const reqCountry = criteria.country?.trim().toLowerCase();
-  const reqStateCode = criteria.state ? normalizeStateCode(criteria.state) : undefined;
-  const reqStateName = reqStateCode ? US_STATE_CODE_TO_NAME[reqStateCode]?.toLowerCase() : undefined;
+  const reqCountryFull = criteria.country ? normalizeCountryFullName(criteria.country)?.toLowerCase() : undefined;
+  const reqCountryRaw = criteria.country?.trim().toLowerCase();
+  const reqStateFull = criteria.state ? normalizeStateFullName(criteria.state)?.toLowerCase() : undefined;
+  const reqStateCode = criteria.state ? normalizeStateCode(criteria.state)?.toLowerCase() : undefined;
   const reqCity = criteria.city?.trim().toLowerCase();
 
-  if (!reqCountry && !reqStateCode && !reqCity) {
+  if (!reqCountryRaw && !reqStateFull && !reqCity) {
     return { items, filteredOutCount: 0 };
   }
 
@@ -214,13 +281,24 @@ export function filterOrPrioritizeByLocation(
 
   for (const item of items) {
     if (!item) continue;
-    const itemCountry = String(item.country || item.company_country || "").toLowerCase().trim();
-    const itemState = String(item.state || item.company_state || "").toLowerCase().trim();
-    const itemCity = String(item.city || item.company_city || "").toLowerCase().trim();
+    const itemCountry = String(
+      item.personCountry || item.country || item.companyCountry || item.company_country || ""
+    )
+      .toLowerCase()
+      .trim();
+    const itemState = String(
+      item.personState || item.state || item.companyState || item.company_state || ""
+    )
+      .toLowerCase()
+      .trim();
+    const itemCity = String(
+      item.personCity || item.city || item.companyCity || item.company_city || ""
+    )
+      .toLowerCase()
+      .trim();
 
-    // Country conflict filter
     if (
-      reqCountry === "us" &&
+      (reqCountryRaw === "us" || reqCountryFull === "united states") &&
       itemCountry &&
       itemCountry !== "us" &&
       itemCountry !== "united states" &&
@@ -230,12 +308,11 @@ export function filterOrPrioritizeByLocation(
       continue;
     }
 
-    const hasStateRequirement = Boolean(reqStateCode);
+    const hasStateRequirement = Boolean(reqStateFull || reqStateCode);
     const stateMatches =
-      reqStateCode &&
-      (itemState === reqStateCode.toLowerCase() ||
-        itemState.includes(reqStateCode.toLowerCase()) ||
-        (reqStateName && itemState.includes(reqStateName)));
+      hasStateRequirement &&
+      ((reqStateCode && (itemState === reqStateCode || itemState.includes(reqStateCode))) ||
+        (reqStateFull && itemState.includes(reqStateFull)));
 
     const hasCityRequirement = Boolean(reqCity);
     const cityMatches = reqCity && itemCity.includes(reqCity);
@@ -270,26 +347,26 @@ export function formatB2BApifyError(err: any): string {
 }
 
 /**
- * Builds the actor input object strictly conforming to AgenticData OpenAPI schema:
- * disarming_screw-owner/1-2-000-leads-apollo-scraper-replacement-b2b-b2c-leads
+ * Builds the actor input object strictly conforming to Pipeline Labs input schema:
+ * pipelinelabs/lead-scraper-apollo-zoominfo-lusha
  */
 export function buildActorInput(
   options: B2BLeadsSearchOptions,
   _actorId = DEFAULT_B2B_ACTOR_ID
 ): Record<string, any> {
-  const maxResults = Math.max(1, options.maxLeads || 25);
-  const country = options.country?.trim() || "US";
+  const totalResults = Math.max(1, options.maxLeads || 25);
+  const rawCountry = options.country?.trim() || "US";
   const rawLoc = options.location?.trim();
 
-  let detectedState = options.state ? normalizeStateCode(options.state) : undefined;
+  let detectedStateFull = options.state ? normalizeStateFullName(options.state) : undefined;
   let detectedCity = options.city?.trim() || undefined;
 
-  if (!detectedState && rawLoc) {
+  if (!detectedStateFull && rawLoc) {
     const parts = rawLoc.split(",").map((p) => p.trim());
     for (const part of parts) {
-      const stateCode = normalizeStateCode(part);
-      if (stateCode) {
-        detectedState = stateCode;
+      const code = normalizeStateCode(part);
+      if (code && US_STATE_CODE_TO_FULL_NAME[code]) {
+        detectedStateFull = US_STATE_CODE_TO_FULL_NAME[code];
         break;
       }
     }
@@ -303,62 +380,95 @@ export function buildActorInput(
           firstPart.toUpperCase() === "GB" ||
           firstPart.toUpperCase() === "CA" ||
           firstPart.toUpperCase() === "AU" ||
-          firstPart.toLowerCase() === country.toLowerCase())
+          firstPart.toLowerCase() === rawCountry.toLowerCase())
     );
     if (!detectedCity && firstPart && !normalizeStateCode(firstPart) && !isCountry) {
       detectedCity = firstPart;
     }
   }
 
-  const titles = Array.isArray(options.jobTitles)
-    ? options.jobTitles.filter((t) => typeof t === "string" && t.trim().length > 0)
+  const personTitleIncludes = Array.isArray(options.jobTitles)
+    ? options.jobTitles.map((t) => (typeof t === "string" ? t.trim() : "")).filter(Boolean)
     : [];
 
-  const keywords = options.companyDescriptions && options.companyDescriptions.length > 0
-    ? options.companyDescriptions.filter((d) => typeof d === "string" && d.trim().length > 0)
-    : options.keywords?.trim()
-    ? [options.keywords.trim()]
-    : undefined;
+  const seniorityIncludes = mapPipelineLabsSeniority(options.seniority);
+  const companySizeIncludes = mapPipelineLabsCompanySize(options.companySize);
 
-  const countries: string[] = [];
-  if (country === "US") countries.push("United States");
-  else if (country === "UK" || country === "GB") countries.push("United Kingdom");
-  else if (country === "CA") countries.push("Canada");
-  else if (country === "AU") countries.push("Australia");
-  else if (country) countries.push(country);
+  const countryFull = normalizeCountryFullName(rawCountry);
+  const personLocationCountryIncludes = countryFull ? [countryFull] : [];
 
-  const states: string[] = [];
-  if (detectedState) {
-    const fullName = US_STATE_CODE_TO_NAME[detectedState];
-    if (fullName) {
-      states.push(fullName.charAt(0).toUpperCase() + fullName.slice(1));
-    } else {
-      states.push(detectedState);
+  const personLocationStateIncludes: string[] = [];
+  if (detectedStateFull) {
+    for (const part of detectedStateFull.split(",")) {
+      const normalized = normalizeStateFullName(part);
+      if (normalized) personLocationStateIncludes.push(normalized);
     }
   }
 
-  const cities: string[] = detectedCity ? [detectedCity] : [];
+  const personLocationCityIncludes: string[] = [];
+  if (detectedCity) {
+    for (const part of detectedCity.split(",")) {
+      const trimmed = part.trim();
+      if (trimmed) personLocationCityIncludes.push(trimmed);
+    }
+  }
 
-  const seniority = mapAgenticDataSeniority(options.seniority);
-  const companySize = mapAgenticDataCompanySize(options.companySize);
-  const industries = options.industry?.trim() ? [options.industry.trim().toLowerCase()] : undefined;
+  const explicitKeywords: string[] = [];
+  if (Array.isArray(options.companyDescriptions)) {
+    for (const d of options.companyDescriptions) {
+      if (typeof d === "string" && d.trim()) explicitKeywords.push(d.trim());
+    }
+  }
+  if (options.keywords?.trim()) {
+    explicitKeywords.push(options.keywords.trim());
+  }
+
+  const { companyIndustryIncludes, companyKeywordIncludes } = resolveIndustryAndKeywords(
+    options.industries && options.industries.length > 0 ? options.industries : options.industry,
+    explicitKeywords
+  );
+
+  const hasIndustries = companyIndustryIncludes.length > 0;
+  const hasKeywords = companyKeywordIncludes.length > 0;
 
   const input: Record<string, any> = {
-    maxResults,
-    similarTitles: true,
-    includeEmails: options.requireEmail !== false,
-    includePhones: Boolean(options.requirePhone),
-    emailStatus: options.requireEmail !== false ? "verified" : "all",
+    totalResults,
+    includeTitleVariants: true,
+    roleMatchMode: "any",
+    hasEmail: options.requireEmail !== false,
+    hasPhone: Boolean(options.requirePhone),
+    companyMatchMode: hasIndustries && hasKeywords ? "all" : "any",
+    companyNameMatchMode: "broad",
+    companyDomainMatchMode: "strict",
+    // Critical multi-tenant SaaS settings: never share pagination cursors across tenants
+    dontSaveProgress: true,
+    resetProgress: false,
+    countOnly: false,
   };
 
-  if (titles.length > 0) input.jobTitles = titles;
-  if (seniority && seniority.length > 0) input.seniority = seniority;
-  if (countries.length > 0) input.personCountry = countries;
-  if (states.length > 0) input.personState = states;
-  if (cities.length > 0) input.personCity = cities;
-  if (industries && industries.length > 0) input.companyIndustry = industries;
-  if (keywords && keywords.length > 0) input.industryKeywords = keywords;
-  if (companySize && companySize.length > 0) input.companySize = companySize;
+  if (personTitleIncludes.length > 0) input.personTitleIncludes = personTitleIncludes;
+  if (seniorityIncludes && seniorityIncludes.length > 0) {
+    input.seniorityIncludes = seniorityIncludes;
+  }
+  if (personLocationCountryIncludes.length > 0) {
+    input.personLocationCountryIncludes = personLocationCountryIncludes;
+  }
+  if (personLocationStateIncludes.length > 0) {
+    input.personLocationStateIncludes = Array.from(new Set(personLocationStateIncludes));
+  }
+  if (personLocationCityIncludes.length > 0) {
+    input.personLocationCityIncludes = Array.from(new Set(personLocationCityIncludes));
+  }
+  if (hasIndustries) {
+    input.companyIndustryIncludes = companyIndustryIncludes;
+  }
+  if (hasKeywords) {
+    input.companyKeywordIncludes = companyKeywordIncludes;
+    input.companyKeywordMode = "broad";
+  }
+  if (companySizeIncludes && companySizeIncludes.length > 0) {
+    input.companySizeIncludes = companySizeIncludes;
+  }
 
   return input;
 }
@@ -388,97 +498,258 @@ export interface GroupedCompanyLead {
   }>;
 }
 
+function extractItemFields(item: any) {
+  const domainRaw =
+    item.companyDomain ||
+    item.company_domain ||
+    item.website ||
+    item.companyWebsite ||
+    item.company_website ||
+    undefined;
+  const domain =
+    typeof domainRaw === "string" && domainRaw.trim()
+      ? domainRaw
+          .trim()
+          .toLowerCase()
+          .replace(/^https?:\/\//, "")
+          .replace(/^www\./, "")
+          .replace(/\/.*$/, "")
+      : undefined;
+
+  const rawCompanyName = String(
+    item.companyName || item.company || item.company_name || item.company_name_for_emails || ""
+  ).trim();
+  const companyName = cleanCompanyName(rawCompanyName, domain);
+
+  const firstName =
+    typeof (item.firstName ?? item.first_name) === "string"
+      ? normalizePersonName(String(item.firstName ?? item.first_name))
+      : undefined;
+  const lastName =
+    typeof (item.lastName ?? item.last_name) === "string"
+      ? normalizePersonName(String(item.lastName ?? item.last_name))
+      : undefined;
+
+  const rawFullName = String(
+    item.fullName ||
+      item.full_name ||
+      item.name ||
+      [firstName, lastName].filter(Boolean).join(" ") ||
+      ""
+  ).trim();
+  const fullName = normalizePersonName(rawFullName);
+
+  const title = String(
+    item.title || item.position || item.jobTitle || item.job_title || item.headline || ""
+  ).trim();
+  const rawSeniority = item.seniority || item.seniorityLevel || item.seniority_level || undefined;
+  const seniority = classifyLeadSeniority(
+    title,
+    typeof rawSeniority === "string" ? rawSeniority : undefined
+  );
+
+  const rawEmail = item.email || item.personal_email || item.businessEmail || undefined;
+  const email =
+    typeof rawEmail === "string" && rawEmail.trim().includes("@")
+      ? rawEmail.trim().toLowerCase()
+      : undefined;
+
+  const rawPhone =
+    item.phone ||
+    item.mobile_phone ||
+    item.work_direct_phone ||
+    item.corporate_phone ||
+    item.mobile_number ||
+    item.company_phone ||
+    undefined;
+  const phone = typeof rawPhone === "string" && rawPhone.trim() ? rawPhone.trim() : undefined;
+
+  const linkedinUrl = normalizeLinkedInUrl(
+    item.linkedinUrl ||
+      item.linkedInUrl ||
+      item.person_linkedin_url ||
+      item.linkedin ||
+      item.profileUrl
+  );
+
+  const resolvedMeta = resolveCompanyMetadataFromSource(item);
+  const companyLinkedinUrl = normalizeLinkedInUrl(
+    resolvedMeta.identity.linkedinCompanyUrl ||
+      item.companyLinkedinUrl ||
+      item.companyLinkedInUrl ||
+      item.company_linkedin_url ||
+      item.company_linkedin
+  );
+
+  const personCity =
+    (typeof (item.personCity ?? item.city) === "string" && (item.personCity ?? item.city).trim()) ||
+    undefined;
+  const personState =
+    (typeof (item.personState ?? item.state) === "string" && (item.personState ?? item.state).trim()) ||
+    undefined;
+  const personCountry =
+    (typeof (item.personCountry ?? item.country) === "string" &&
+      (item.personCountry ?? item.country).trim()) ||
+    undefined;
+
+  const companyIndustry =
+    (typeof (item.companyIndustry ?? item.industry ?? item.company_industry) === "string" &&
+      (item.companyIndustry ?? item.industry ?? item.company_industry).trim()) ||
+    (resolvedMeta.industry !== "Unknown" ? resolvedMeta.industry : undefined);
+
+  const companySize =
+    resolvedMeta.companySize !== "Unknown"
+      ? resolvedMeta.companySize
+      : typeof (item.companySizeRange ?? item.companySize ?? item.company_size) === "string"
+      ? String(item.companySizeRange ?? item.companySize ?? item.company_size).trim()
+      : undefined;
+
+  const companyDescription =
+    typeof (item.companyDescription ?? item.company_description) === "string"
+      ? String(item.companyDescription ?? item.company_description).trim()
+      : undefined;
+
+  const technologies = Array.isArray(item.technologies)
+    ? item.technologies.filter((t: unknown): t is string => typeof t === "string" && t.trim().length > 0)
+    : undefined;
+
+  const annualRevenue =
+    typeof (item.annualRevenue ?? item.annual_revenue) === "string"
+      ? String(item.annualRevenue ?? item.annual_revenue).trim()
+      : undefined;
+
+  const scraperEmailStatus =
+    typeof (item.emailStatus ?? item.email_status) === "string"
+      ? String(item.emailStatus ?? item.email_status).trim()
+      : undefined;
+
+  const website = domain
+    ? `https://${domain}`
+    : typeof (item.website ?? item.companyWebsite) === "string" &&
+      String(item.website ?? item.companyWebsite).trim().startsWith("http")
+    ? String(item.website ?? item.companyWebsite).trim()
+    : undefined;
+
+  return {
+    firstName,
+    lastName,
+    fullName,
+    title,
+    seniority,
+    email,
+    scraperEmailStatus,
+    phone,
+    linkedinUrl,
+    personCity,
+    personState,
+    personCountry,
+    companyName,
+    companyDomain: domain || resolvedMeta.identity.domain,
+    website,
+    companyIndustry,
+    companySize,
+    companyDescription,
+    companyLinkedinUrl,
+    companyLinkedinId: resolvedMeta.identity.linkedinCompanyId,
+    companyMetaConfidence: resolvedMeta.confidence,
+    companyMetaSource: resolvedMeta.sourceLabel,
+    technologies,
+    annualRevenue,
+    resolvedMeta,
+  };
+}
+
+/**
+ * Deduplicates raw B2B person items by normalized `linkedinUrl` and `email` within a batch.
+ */
+export function dedupeB2BRawItems(items: any[]): any[] {
+  const seenLinkedIn = new Set<string>();
+  const seenEmails = new Set<string>();
+  const seenFallback = new Set<string>();
+  const unique: any[] = [];
+
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    const fields = extractItemFields(item);
+    if (fields.linkedinUrl && seenLinkedIn.has(fields.linkedinUrl)) {
+      continue;
+    }
+    if (fields.email && seenEmails.has(fields.email)) {
+      continue;
+    }
+    if (!fields.linkedinUrl && !fields.email) {
+      const fbKey = `${fields.fullName.toLowerCase()}::${fields.companyName.toLowerCase()}::${fields.title.toLowerCase()}`;
+      if (seenFallback.has(fbKey)) continue;
+      seenFallback.add(fbKey);
+    }
+
+    if (fields.linkedinUrl) seenLinkedIn.add(fields.linkedinUrl);
+    if (fields.email) seenEmails.add(fields.email);
+    unique.push(item);
+  }
+
+  return unique;
+}
+
 /**
  * Groups flat person lead records by canonical LinkedIn Company ID, LinkedIn Company URL,
- * or non-conflicting company domain (never by company name alone) and preserves source
- * company size and industry without guessing from search filters.
+ * or non-conflicting company domain (never by company name alone).
  */
 export function groupPersonLeadsByCompany(
   rawItems: any[],
-  fallback?: { rawLoc?: string; country?: string; detectedCity?: string; detectedState?: string; industry?: string; companySize?: string }
+  fallback?: {
+    rawLoc?: string;
+    country?: string;
+    detectedCity?: string;
+    detectedState?: string;
+    industry?: string;
+    companySize?: string;
+  }
 ): GroupedCompanyLead[] {
   const groups: Array<{ identity: LinkedInCompanyIdentity; data: GroupedCompanyLead }> = [];
 
   for (const item of rawItems) {
     if (!item) continue;
-
-    const companyName = String(
-      item.company || item.company_name || item.companyName || item.company_name_for_emails || ""
-    ).trim();
-    if (!companyName) continue;
-
-    const rawFullName = String(
-      item.full_name ||
-      item.fullName ||
-      item.name ||
-      [item.first_name || item.firstName, item.last_name || item.lastName].filter(Boolean).join(" ") ||
-      ""
-    ).trim();
-    const fullName = normalizePersonName(rawFullName);
-
-    const title = String(item.title || item.job_title || item.jobTitle || item.headline || "").trim();
-    const rawSeniority = item.seniority || item.seniority_level || item.seniorityLevel || undefined;
-    const seniority = classifyLeadSeniority(title, typeof rawSeniority === "string" ? rawSeniority : undefined);
-    const domain = item.website || item.company_domain || item.companyDomain || item.company_website || undefined;
-    const email = item.email || item.personal_email || item.businessEmail || undefined;
-    const phone = item.mobile_phone || item.work_direct_phone || item.corporate_phone || item.phone || item.mobile_number || item.company_phone || undefined;
-    const linkedin = item.person_linkedin_url || item.linkedin || item.linkedinUrl || item.profileUrl || undefined;
-
-    const resolvedMeta = resolveCompanyMetadataFromSource(item);
-    const incomingIdentity = resolvedMeta.identity;
-    const companyLinkedin =
-      incomingIdentity.linkedinCompanyUrl ||
-      item.company_linkedin_url ||
-      item.company_linkedin ||
-      item.companyLinkedinUrl ||
-      undefined;
+    const fields = extractItemFields(item);
+    if (!fields.companyName) continue;
 
     const dmRecord = {
-      name: fullName,
-      title: title || "Decision Maker",
-      seniority,
-      email,
-      emailStatus: item.email_status || item.emailStatus || (email ? "valid" : undefined),
-      phone,
-      profileUrl: linkedin ? (linkedin.startsWith("http") ? linkedin : `https://${linkedin}`) : undefined,
+      name: fields.fullName,
+      title: fields.title || "Decision Maker",
+      seniority: fields.seniority,
+      email: fields.email,
+      emailStatus: fields.scraperEmailStatus,
+      phone: fields.phone,
+      profileUrl: fields.linkedinUrl,
       isVerifiedRole: true,
     };
 
+    const incomingIdentity = fields.resolvedMeta.identity;
     const existingGroup = groups.find((g) =>
       matchesExistingCompanyGroup(g.identity, incomingIdentity)
     );
 
     if (!existingGroup) {
-      const dms = fullName ? [dmRecord] : [];
-      let formattedWebsite = domain;
-      if (formattedWebsite && !formattedWebsite.startsWith("http")) {
-        formattedWebsite = `https://${formattedWebsite}`;
-      }
-
+      const dms = fields.fullName ? [dmRecord] : [];
       groups.push({
         identity: { ...incomingIdentity },
         data: {
-          companyName,
-          companyDomain: domain || incomingIdentity.domain,
-          website: formattedWebsite,
-          city: item.company_city || item.city || fallback?.detectedCity || undefined,
-          state: item.company_state || item.state || fallback?.detectedState || undefined,
-          country: item.company_country || item.country || fallback?.country || "US",
-          industry: resolvedMeta.industry,
-          companySize: resolvedMeta.companySize,
-          companyLinkedinUrl: companyLinkedin
-            ? companyLinkedin.startsWith("http")
-              ? companyLinkedin
-              : `https://${companyLinkedin}`
-            : undefined,
-          companyLinkedinId: incomingIdentity.linkedinCompanyId,
-          companyMetaConfidence: resolvedMeta.confidence,
-          companyMetaSource: resolvedMeta.sourceLabel,
+          companyName: fields.companyName,
+          companyDomain: fields.companyDomain,
+          website: fields.website,
+          city: fields.personCity || fallback?.detectedCity || undefined,
+          state: fields.personState || fallback?.detectedState || undefined,
+          country: fields.personCountry || fallback?.country || "United States",
+          industry: fields.companyIndustry || "Unknown",
+          companySize: fields.companySize || "Unknown",
+          companyLinkedinUrl: fields.companyLinkedinUrl,
+          companyLinkedinId: fields.companyLinkedinId,
+          companyMetaConfidence: fields.companyMetaConfidence,
+          companyMetaSource: fields.companyMetaSource,
           decision_makers: dms,
         },
       });
     } else {
-      // Backfill LinkedIn ID/URL onto group identity if first item lacked it and shared domain safely
       if (!existingGroup.identity.linkedinCompanyId && incomingIdentity.linkedinCompanyId) {
         existingGroup.identity.linkedinCompanyId = incomingIdentity.linkedinCompanyId;
         existingGroup.data.companyLinkedinId = incomingIdentity.linkedinCompanyId;
@@ -486,18 +757,21 @@ export function groupPersonLeadsByCompany(
       if (!existingGroup.identity.linkedinCompanySlug && incomingIdentity.linkedinCompanySlug) {
         existingGroup.identity.linkedinCompanySlug = incomingIdentity.linkedinCompanySlug;
       }
-      if (!existingGroup.data.companyLinkedinUrl && companyLinkedin) {
-        existingGroup.data.companyLinkedinUrl = companyLinkedin.startsWith("http")
-          ? companyLinkedin
-          : `https://${companyLinkedin}`;
+      if (!existingGroup.data.companyLinkedinUrl && fields.companyLinkedinUrl) {
+        existingGroup.data.companyLinkedinUrl = fields.companyLinkedinUrl;
       }
-      if (existingGroup.data.companySize === "Unknown" && resolvedMeta.companySize !== "Unknown") {
-        existingGroup.data.companySize = resolvedMeta.companySize;
+      if (existingGroup.data.companySize === "Unknown" && fields.companySize) {
+        existingGroup.data.companySize = fields.companySize;
       }
-      if (existingGroup.data.industry === "Unknown" && resolvedMeta.industry !== "Unknown") {
-        existingGroup.data.industry = resolvedMeta.industry;
+      if (existingGroup.data.industry === "Unknown" && fields.companyIndustry) {
+        existingGroup.data.industry = fields.companyIndustry;
       }
-      if (fullName && !existingGroup.data.decision_makers.some((dm) => dm.name.toLowerCase() === fullName.toLowerCase())) {
+      if (
+        fields.fullName &&
+        !existingGroup.data.decision_makers.some(
+          (dm) => dm.name.toLowerCase() === fields.fullName.toLowerCase()
+        )
+      ) {
         existingGroup.data.decision_makers.push(dmRecord);
       }
     }
@@ -510,8 +784,8 @@ export function groupPersonLeadsByCompany(
 }
 
 /**
- * Searches B2B Leads using the configured AgenticData Apollo/ZoomInfo Replacement actor.
- * Fully integrated with Apify key pool routing, schema normalization, and company grouping.
+ * Searches B2B Leads using Pipeline Labs Apify Actor (`pipelinelabs/lead-scraper-apollo-zoominfo-lusha`)
+ * via synchronous dataset endpoint with key-pool routing, clean normalization, and deduplication.
  */
 export async function searchB2BLeadsApify(
   options: B2BLeadsSearchOptions
@@ -523,9 +797,9 @@ export async function searchB2BLeadsApify(
 }> {
   const settings = await getApifySettings();
   const actorId = settings.actors.b2b_leads || DEFAULT_B2B_ACTOR_ID;
-  const unitPrice = settings.unitPrices.b2b_leads ?? 0.0005;
+  const unitPrice = settings.unitPrices.b2b_leads ?? 0.0008;
 
-  return withApifyKeyPool("b2b_leads_search", async ({ client, keyId }) => {
+  return withApifyKeyPool("b2b_leads_search", async ({ token, keyId }) => {
     const maxLeads = Math.max(1, options.maxLeads || 25);
     const actorInput = buildActorInput(options, actorId);
 
@@ -534,219 +808,186 @@ export async function searchB2BLeadsApify(
         actorId,
         keyId,
         maxLeads,
-        jobTitles: options.jobTitles,
-        seniority: options.seniority,
-        industry: options.industry,
-        keywords: options.keywords,
-        location: options.location,
-        country: options.country,
-        state: options.state,
-        city: options.city,
-        requireEmail: options.requireEmail,
-        requirePhone: options.requirePhone,
         builtInput: actorInput,
       },
-      "[B2B Leads] Starting Apify AgenticData actor run"
+      "[B2B Leads] Running Pipeline Labs Apify actor synchronously"
     );
 
-    options.onProgress?.("Starting B2B database search...", 10);
+    options.onProgress?.("Querying Pipeline Labs B2B database...", 25);
 
-    const run = await startActorRun(actorId, actorInput, {
-      client,
+    const syncRes = await runActorSyncGetDatasetItems<any>(actorId, actorInput, {
+      token,
+      timeoutSecs: 120,
       memoryMbytes: 512,
-      timeoutSecs: 300,
+      maxItems: Math.max(maxLeads * 2, 50),
     });
 
-    logger.info({ actorId, keyId, runId: run.id }, "[B2B Leads] Actor run initiated");
+    options.onProgress?.("Cleaning and deduplicating extracted B2B contacts...", 60);
 
-    // Poll for run completion
-    let currentRun = await getActorRun(run.id, client);
-    let attempts = 0;
-    const maxAttempts = 120; // up to 4 minutes
-
-    while (
-      currentRun.status === "RUNNING" ||
-      currentRun.status === "READY"
-    ) {
-      attempts++;
-      if (attempts > maxAttempts) {
-        throw new Error(
-          `B2B Leads scraper timed out after ${maxAttempts * 2} seconds. The Apify actor is still running. Please check back later.`
-        );
-      }
-
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-      currentRun = await getActorRun(run.id, client);
-      options.onProgress?.("Extracting verified decision makers...", Math.min(10 + attempts * 2, 85));
-    }
-
-    logger.info(
-      {
-        actorId,
-        keyId,
-        runId: run.id,
-        runStatus: currentRun.status,
-        statusMessage: currentRun.statusMessage,
-        attempts,
-      },
-      "[B2B Leads] Run polling completed"
-    );
-
-    if (currentRun.status !== "SUCCEEDED") {
-      if (currentRun.status === "TIMED-OUT") {
-        throw new Error(
-          "B2B Leads scraper timed out. Try requesting fewer leads or refining your search filters."
-        );
-      }
-      throw new Error(
-        currentRun.statusMessage || `B2B Leads actor run ended with status: ${currentRun.status}`
-      );
-    }
-
-    options.onProgress?.("Fetching verified decision-maker records...", 0);
-
-    // Fetch raw dataset items
-    const datasetResult = await fetchDatasetItems<any>(currentRun.defaultDatasetId, {
-      limit: Math.max(maxLeads * 2, 50),
-      client,
-    });
-
-    // Filter out empty rows or diagnostic notices
-    const validDatasetItems = datasetResult.filter((item) => {
+    const validDatasetItems = (syncRes.items || []).filter((item) => {
       if (!item || item.error || item.rowType === "diagnostic") return false;
-      const comp = String(item.company || item.company_name || item.companyName || "").trim();
-      const name = String(item.full_name || item.fullName || item.name || item.first_name || "").trim();
+      const comp = String(
+        item.companyName || item.company || item.company_name || item.companyDomain || ""
+      ).trim();
+      const name = String(
+        item.fullName || item.full_name || item.name || item.firstName || item.first_name || ""
+      ).trim();
       return comp.length > 0 || name.length > 0;
     });
 
-    // Location post-filtering
-    const { items: filteredItems, filteredOutCount } = filterOrPrioritizeByLocation(validDatasetItems, {
-      country: options.country || "US",
-      state: options.state,
-      city: options.city,
-    });
+    const { items: locationFiltered, filteredOutCount } = filterOrPrioritizeByLocation(
+      validDatasetItems,
+      {
+        country: options.country || "US",
+        state: options.state,
+        city: options.city,
+      }
+    );
 
     if (filteredOutCount > 0) {
       logger.info(
-        { filteredOutCount, remaining: filteredItems.length },
+        { filteredOutCount, remaining: locationFiltered.length },
         "[B2B Leads] Filtered out cross-border location mismatches"
       );
     }
 
-    // Server-side strict slicing to requested maxLeads
-    const rawItems = filteredItems.slice(0, maxLeads);
+    const dedupedItems = dedupeB2BRawItems(locationFiltered);
+    const rawItems = dedupedItems.slice(0, maxLeads);
 
-    const b2bRecords: B2BLeadRecord[] = rawItems
-      .filter(Boolean)
-      .map((item) => {
-        const companyName = String(item.company || item.company_name || item.companyName || "").trim();
-        const rawFullName = String(
-          item.full_name ||
-          item.fullName ||
-          item.name ||
-          [item.first_name || item.firstName, item.last_name || item.lastName].filter(Boolean).join(" ") ||
-          ""
-        ).trim();
-        const fullName = normalizePersonName(rawFullName);
-        const title = String(item.title || item.job_title || item.jobTitle || item.headline || "").trim();
-        const rawSeniority = item.seniority || item.seniority_level || item.seniorityLevel || undefined;
-        const seniority = classifyLeadSeniority(title, typeof rawSeniority === "string" ? rawSeniority : undefined);
-        const domain = item.website || item.company_domain || item.companyDomain || undefined;
-        const email = item.email || item.personal_email || item.businessEmail || undefined;
-        const phone = item.mobile_phone || item.work_direct_phone || item.corporate_phone || item.phone || item.mobile_number || undefined;
-        const linkedin = item.person_linkedin_url || item.linkedin || item.linkedinUrl || undefined;
-        const companyLinkedin = item.company_linkedin_url || item.company_linkedin || undefined;
-        const loc = [item.city, item.state, item.country].filter(Boolean).join(", ") || options.location || "US";
+    const b2bRecords: B2BLeadRecord[] = [];
+    const leads: RawLead[] = [];
 
-        const resolvedMeta = resolveCompanyMetadataFromSource(item);
+    for (const item of rawItems) {
+      const f = extractItemFields(item);
+      const locationStr =
+        [f.personCity, f.personState, f.personCountry].filter(Boolean).join(", ") ||
+        options.location ||
+        normalizeCountryFullName(options.country) ||
+        "United States";
 
-        return {
-          name: fullName || undefined,
-          jobTitle: title || undefined,
-          seniority,
-          companyName,
-          companyDomain: domain || resolvedMeta.identity.domain,
-          email,
-          emailStatus: item.email_status || (email ? "valid" : undefined),
-          phone,
-          linkedinUrl: linkedin ? (linkedin.startsWith("http") ? linkedin : `https://${linkedin}`) : undefined,
-          companyLinkedinUrl: companyLinkedin ? (companyLinkedin.startsWith("http") ? companyLinkedin : `https://${companyLinkedin}`) : undefined,
-          location: loc,
-          industry: resolvedMeta.industry,
-          companySize: resolvedMeta.companySize,
-        };
+      b2bRecords.push({
+        firstName: f.firstName,
+        lastName: f.lastName,
+        fullName: f.fullName || undefined,
+        name: f.fullName || undefined,
+        title: f.title || undefined,
+        jobTitle: f.title || undefined,
+        seniority: f.seniority,
+        companyName: f.companyName,
+        companyDomain: f.companyDomain,
+        companyIndustry: f.companyIndustry,
+        companySize: f.companySize,
+        companyDescription: f.companyDescription,
+        companyLinkedinUrl: f.companyLinkedinUrl,
+        email: f.email,
+        emailStatus: f.scraperEmailStatus,
+        phone: f.phone,
+        linkedinUrl: f.linkedinUrl,
+        personCity: f.personCity,
+        personState: f.personState,
+        personCountry: f.personCountry,
+        location: locationStr,
+        industry: f.companyIndustry || "Unknown",
+        technologies: f.technologies,
+        annualRevenue: f.annualRevenue,
       });
 
-    const groupedCompanies = groupPersonLeadsByCompany(rawItems, {
-      country: options.country || "US",
-    });
+      const personDisplayName = f.fullName || "Decision Maker";
+      const dmEntry = {
+        name: personDisplayName,
+        title: f.title || "Decision Maker",
+        seniority: f.seniority,
+        email: f.email,
+        emailStatus: f.scraperEmailStatus,
+        phone: f.phone,
+        profileUrl: f.linkedinUrl,
+        isVerifiedRole: true,
+      };
 
-    const leads: RawLead[] = groupedCompanies.map((comp) => {
-      const primaryDm = comp.decision_makers[0];
-      return {
-        sourceRef: primaryDm?.profileUrl || comp.companyLinkedinId || comp.companyDomain || `b2b_${Math.random().toString(36).slice(2, 9)}`,
-        companyName: comp.companyName,
-        website: comp.website,
-        email: primaryDm?.email,
-        phoneRaw: primaryDm?.phone,
-        phoneE164: primaryDm?.phone,
-        city: comp.city,
-        country: comp.country,
-        businessType: comp.industry && comp.industry !== "Unknown" ? comp.industry : "Unknown",
-        linkedinUrl: comp.companyLinkedinUrl || primaryDm?.profileUrl,
+      leads.push({
+        sourceRef:
+          f.linkedinUrl ||
+          f.email ||
+          f.companyLinkedinId ||
+          f.companyDomain ||
+          `b2b_${Math.random().toString(36).slice(2, 9)}`,
+        companyName: f.companyName,
+        website: f.website,
+        email: f.email,
+        phoneRaw: f.phone,
+        phoneE164: f.phone,
+        city: f.personCity,
+        state: f.personState,
+        country: f.personCountry || normalizeCountryFullName(options.country),
+        businessType: f.companyIndustry || "Unknown",
+        linkedinUrl: f.linkedinUrl || f.companyLinkedinUrl,
         extra: {
-          founder_name: primaryDm?.name,
-          job_title: primaryDm?.title,
-          seniority: primaryDm?.seniority || classifyLeadSeniority(primaryDm?.title),
-          founder_email: primaryDm?.email,
-          founder_phones: primaryDm?.phone ? [primaryDm.phone] : [],
-          founder_socials: primaryDm?.profileUrl ? [primaryDm.profileUrl] : [],
-          company_size: comp.companySize || "Unknown",
-          industry: comp.industry || "Unknown",
-          company_linkedin_id: comp.companyLinkedinId,
-          company_meta_confidence: comp.companyMetaConfidence,
-          company_meta_source: comp.companyMetaSource || "Source: LinkedIn Company",
-          email_status: primaryDm?.emailStatus || (primaryDm?.email ? "valid" : undefined),
-          linkedin_profile_url: primaryDm?.profileUrl,
-          company_linkedin_url: comp.companyLinkedinUrl,
-          decision_makers: comp.decision_makers,
-          total_decision_makers: comp.decision_makers.length,
-          provider: "Apify · AgenticData (Apollo & ZoomInfo Replacement)",
+          first_name: f.firstName,
+          last_name: f.lastName,
+          full_name: f.fullName || undefined,
+          founder_name: f.fullName || undefined,
+          job_title: f.title || undefined,
+          seniority: f.seniority,
+          founder_email: f.email,
+          founder_phones: f.phone ? [f.phone] : [],
+          founder_socials: f.linkedinUrl ? [f.linkedinUrl] : [],
+          person_city: f.personCity,
+          person_state: f.personState,
+          person_country: f.personCountry,
+          company_domain: f.companyDomain,
+          company_size: f.companySize || "Unknown",
+          company_industry: f.companyIndustry || "Unknown",
+          industry: f.companyIndustry || "Unknown",
+          company_description: f.companyDescription,
+          company_linkedin_id: f.companyLinkedinId,
+          company_meta_confidence: f.companyMetaConfidence,
+          company_meta_source: f.companyMetaSource || "Source: Pipeline Labs",
+          technologies: f.technologies,
+          annual_revenue: f.annualRevenue,
+          // Keep scraper hint separate from Reacher email verification status
+          scraper_email_status: f.scraperEmailStatus,
+          linkedin_profile_url: f.linkedinUrl,
+          company_linkedin_url: f.companyLinkedinUrl,
+          decision_makers: f.fullName ? [dmEntry] : [],
+          total_decision_makers: f.fullName ? 1 : 0,
+          provider: "Apify · Pipeline Labs B2B Database",
           apifyKeyId: keyId,
         },
-      };
-    });
+      });
+    }
 
     logger.info(
       {
         actorId,
         keyId,
-        runId: run.id,
+        runId: syncRes.runId,
         rawItemsCount: rawItems.length,
-        groupedCompaniesCount: leads.length,
+        leadsCount: leads.length,
       },
-      "[B2B Leads] Dataset parsed and grouped successfully"
+      "[B2B Leads] Pipeline Labs dataset parsed and deduplicated successfully"
     );
 
-    // Log Apify usage
     const estCost = rawItems.length * unitPrice;
-    const actualCost = currentRun.chargeUsd ?? currentRun.usageTotalUsd;
+    const actualCost = syncRes.chargeUsd;
     await logApifyUsage({
       userId: options.userId,
       module: "b2b_leads",
       actorId,
-      runId: run.id,
+      runId: syncRes.runId,
       itemCount: rawItems.length,
       estimatedCost: estCost,
       actualCost,
     });
 
-    options.onProgress?.(`Retrieved ${leads.length} verified B2B companies with decision makers`, leads.length);
+    options.onProgress?.(
+      `Retrieved ${leads.length} B2B contacts from Pipeline Labs`,
+      leads.length
+    );
 
     return {
       allLeads: leads,
       b2bRecords,
-      runId: run.id,
+      runId: syncRes.runId,
       totalCostUsd: actualCost ?? estCost,
     };
   });

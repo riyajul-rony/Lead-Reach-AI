@@ -27,6 +27,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { PastSearchExportButton } from "@/components/leads/past-search-export-button";
 import { ManageListsDialog } from "@/components/leads/manage-lists-dialog";
 import { SaveToListDialog, type LeadListItem } from "@/components/leads/save-to-list-dialog";
+import { EmailVerificationBadge } from "@/components/leads/email-verification-badge";
 import { cleanMetaAdUrl, hasUnresolvedTemplatePlaceholder } from "@/lib/meta-ads-url";
 
 export interface GatheredLeadRow {
@@ -34,6 +35,9 @@ export interface GatheredLeadRow {
   company_name: string;
   email: string | null;
   email_status: string | null;
+  email_verification_status?: string | null;
+  email_verification_provider?: string | null;
+  email_verified_at?: string | null;
   email_source: string | null;
   additional_emails?: string[];
   phone: string | null;
@@ -477,8 +481,10 @@ export function GatheredLeadsTable({
             <option value="">All Email States</option>
             <option value="has_email">Has Email</option>
             <option value="missing_email">No Email</option>
-            <option value="valid">Verified</option>
-            <option value="unknown">Unverified</option>
+            <option value="verified">Verified</option>
+            <option value="catch_all">Catch-All</option>
+            <option value="invalid">Invalid</option>
+            <option value="unverified">Unverified</option>
           </select>
 
           <select
@@ -696,17 +702,11 @@ export function GatheredLeadsTable({
                               +{l.additional_emails.length}
                             </span>
                           )}
-                          <Badge
-                            variant={l.email_status === "valid" ? "success" : "neutral"}
-                            size="sm"
-                            className="text-[10px] py-0 px-1.5"
-                          >
-                            {l.email_status === "valid"
-                              ? "Verified"
-                              : l.email_source === "web_scrape"
-                                ? "Website (unverified)"
-                                : "Unverified"}
-                          </Badge>
+                          <EmailVerificationBadge
+                            verificationStatus={l.email_verification_status}
+                            emailStatus={l.email_status}
+                            emailSource={l.email_source}
+                          />
                         </div>
                       ) : (
                         <span className="text-text-subtle italic">Not found</span>
@@ -847,12 +847,11 @@ export function GatheredLeadsTable({
                   <Badge variant="neutral" size="sm" className="capitalize">
                     {drawerLead.source.replace(/_/g, " ")}
                   </Badge>
-                  <Badge
-                    variant={drawerLead.email_status === "valid" ? "success" : "neutral"}
-                    size="sm"
-                  >
-                    {drawerLead.email_status || "unknown"}
-                  </Badge>
+                  <EmailVerificationBadge
+                    verificationStatus={drawerLead.email_verification_status}
+                    emailStatus={drawerLead.email_status}
+                    emailSource={drawerLead.email_source}
+                  />
                 </div>
                 <h3 className="text-base font-bold text-text mt-2">{drawerLead.company_name}</h3>
                 {drawerLead.collected_at && (

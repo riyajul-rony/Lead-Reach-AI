@@ -313,11 +313,40 @@ export async function executeLeadSearch(
 
     const existingLeads = await db.leads.findMany({
       where: { user_id: userId },
-      select: { dedupe_key: true },
+      select:
+        source === "linkedin"
+          ? { dedupe_key: true, email: true, linkedin_url: true }
+          : { dedupe_key: true },
     });
     const existingKeys = new Set<string>(existingLeads.map((l: any) => l.dedupe_key).filter(Boolean));
+    const existingEmails = new Set<string>(
+      source === "linkedin"
+        ? existingLeads
+            .map((l: any) => (typeof l.email === "string" ? l.email.trim().toLowerCase() : ""))
+            .filter(Boolean)
+        : []
+    );
+    const existingLinkedInUrls = new Set<string>(
+      source === "linkedin"
+        ? existingLeads
+            .map((l: any) =>
+              typeof l.linkedin_url === "string" && l.linkedin_url.includes("/in/")
+                ? l.linkedin_url
+                    .trim()
+                    .toLowerCase()
+                    .replace(/^https?:\/\/(www\.)?/, "https://www.")
+                    .replace(/\/+$/, "")
+                : ""
+            )
+            .filter(Boolean)
+        : []
+    );
 
-    const { uniqueLeads, duplicateCount } = filterDuplicateLeads(userId, rawLeads, existingKeys);
+    const { uniqueLeads, duplicateCount } = filterDuplicateLeads(userId, rawLeads, existingKeys, {
+      source,
+      existingEmails,
+      existingLinkedInUrls,
+    });
 
     await db.lead_searches.update({
       where: { id: searchId },
@@ -535,11 +564,15 @@ export async function executeLeadSearch(
             email_type: email ? emailType : null,
             email_status: email ? emailStatus : null,
             email_source: emailSource,
+            email_verification_status: null,
+            email_verification_provider: null,
+            email_verified_at: null,
             phone: raw.phoneE164 || null,
             phone_raw: raw.phoneRaw || null,
             website: finalWebsite || null,
             address: raw.address || null,
-            city: raw.city || location || null,
+            city: raw.city || (source !== "linkedin" ? location : null) || null,
+            state: raw.state || null,
             country: raw.country || null,
             timezone: normalizeIanaTimezone(raw.timezone || raw.extra?.timezone) || null,
             rating: raw.rating as any,

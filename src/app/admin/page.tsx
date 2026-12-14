@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { db } from "@/server/db";
 import { getConfigs } from "@/server/config";
+import { getReacherAdminConfig } from "@/server/providers/leads/reacher";
 import { requireAdmin } from "@/server/auth/guards";
 import { cacheRemember } from "@/server/cache";
 import { StatusBadge } from "@/components/admin/status-badge";
@@ -84,13 +85,26 @@ export default async function AdminDashboardPage() {
   const emailCount = Number(rawEmailCount || 0);
   const usersList = Array.isArray(rawUsersList) ? rawUsersList : [];
 
-  const configs = await getConfigs([
-    "REGISTRATION_MODE",
-    "OPENAI_API_KEY",
-    "META_APP_ID",
-    "GOOGLE_CLIENT_ID",
-    "SYSTEM_SMTP_HOST",
-  ]).catch(() => ({} as Record<string, string | undefined>));
+  const [configs, reacherConfig] = await Promise.all([
+    getConfigs([
+      "REGISTRATION_MODE",
+      "OPENAI_API_KEY",
+      "META_APP_ID",
+      "GOOGLE_CLIENT_ID",
+      "SYSTEM_SMTP_HOST",
+    ]).catch(() => ({} as Record<string, string | undefined>)),
+    getReacherAdminConfig().catch(() => ({
+      baseUrl: "http://172.17.0.1:8080",
+      secretConfigured: false,
+      maskedSecret: null,
+      enabled: true,
+      fromEmail: "support@cerkitlabs.tech",
+      helloName: "cerkitlabs.tech",
+      creditsPerVerification: 0,
+      hasEnvUrlFallback: false,
+      hasEnvSecretFallback: false,
+    })),
+  ]);
 
   const registrationMode = configs["REGISTRATION_MODE"] === "open" ? "open" : "invite";
   const openaiKey = configs["OPENAI_API_KEY"];
@@ -253,10 +267,25 @@ export default async function AdminDashboardPage() {
               <div>
                 <div className="text-xs text-muted">Cloud Scraper Engine</div>
                 <div className="text-sm font-semibold text-fg mt-0.5">
-                  Apify Cloud Scraper API
+                  Apify · Pipeline Labs B2B
                 </div>
               </div>
               <CheckCircle2 size={16} className="text-accent-green" />
+            </div>
+
+            {/* Self-Hosted Reacher Email Verification */}
+            <div className="rounded-lg border border-border bg-bgSubtle p-3.5 flex items-center justify-between">
+              <div>
+                <div className="text-xs text-muted">Email Verification (Self-Hosted Reacher)</div>
+                <div className="text-sm font-semibold text-fg mt-0.5">
+                  {reacherConfig.enabled ? "Enabled (Self-Hosted)" : "Disabled by Admin"}
+                </div>
+              </div>
+              {reacherConfig.enabled ? (
+                <CheckCircle2 size={16} className="text-accent-green" />
+              ) : (
+                <AlertTriangle size={16} className="text-amber-500" />
+              )}
             </div>
           </div>
         </CardContent>

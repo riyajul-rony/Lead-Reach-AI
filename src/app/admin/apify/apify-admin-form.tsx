@@ -21,9 +21,11 @@ import {
   RefreshCw,
   Activity,
   Server,
+  MailCheck,
 } from "lucide-react";
 import type { ApifySettings } from "@/server/providers/leads/apify/types";
 import type { ApifyConfigReason, ApifyLastTestResult } from "@/server/providers/leads/apify/config";
+import type { ReacherAdminConfig } from "@/server/providers/leads/reacher";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -53,6 +55,7 @@ interface ApifyAdminFormProps {
   initialLastTest?: ApifyLastTestResult | null;
   initialMaskedToken: string | null;
   initialSettings: ApifySettings;
+  initialReacher?: ReacherAdminConfig;
   hasEncryptionKey: boolean;
 }
 
@@ -62,6 +65,7 @@ export function ApifyAdminForm({
   initialLastTest = null,
   initialMaskedToken,
   initialSettings,
+  initialReacher,
   hasEncryptionKey,
 }: ApifyAdminFormProps) {
   // Key Pool state
@@ -90,6 +94,30 @@ export function ApifyAdminForm({
   const [settingsLoading, setSettingsLoading] = useState(false);
   const [settingsSuccess, setSettingsSuccess] = useState<string | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
+
+  // Self-Hosted Reacher state
+  const [reacherConfig, setReacherConfig] = useState<ReacherAdminConfig>(
+    initialReacher || {
+      baseUrl: "http://172.17.0.1:8080",
+      secretConfigured: false,
+      maskedSecret: null,
+      enabled: true,
+      fromEmail: "support@cerkitlabs.tech",
+      helloName: "cerkitlabs.tech",
+      creditsPerVerification: 0,
+      hasEnvUrlFallback: false,
+      hasEnvSecretFallback: false,
+    }
+  );
+  const [reacherSecretInput, setReacherSecretInput] = useState("");
+  const [reacherSaving, setReacherSaving] = useState(false);
+  const [reacherTesting, setReacherTesting] = useState(false);
+  const [reacherMsg, setReacherMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [reacherSmtpStatus, setReacherSmtpStatus] = useState<{
+    reachable: boolean;
+    canConnectSmtp?: boolean;
+    latencyMs?: number;
+  } | null>(null);
 
   // Fetch Key Pool items
   const fetchKeys = useCallback(async () => {
@@ -299,6 +327,93 @@ export function ApifyAdminForm({
       setSettingsError(err.message || "Failed to save settings");
     } finally {
       setSettingsLoading(false);
+    }
+  };
+
+  // Handle Self-Hosted Reacher Settings Save
+  const handleSaveReacher = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setReacherSaving(true);
+    setReacherMsg(null);
+    try {
+      const res = await fetch("/api/v1/admin/reacher", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          baseUrl: reacherConfig.baseUrl.trim(),
+          apiSecret: reacherSecretInput.trim() || undefined,
+          enabled: reacherConfig.enabled,
+          fromEmail: reacherConfig.fromEmail.trim(),
+          helloName: reacherConfig.helloName.trim(),
+          creditsPerVerification: Number(reacherConfig.creditsPerVerification) || 0,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error || "Failed to update Reacher configuration");
+      }
+      setReacherConfig(json.data);
+      setReacherSecretInput("");
+      setReacherMsg({
+        type: "success",
+        text: "Self-hosted Reacher configuration saved and encrypted successfully.",
+      });
+    } catch (err: any) {
+      setReacherMsg({
+        type: "error",
+        text: err?.message || "Failed to save Reacher configuration",
+      });
+    } finally {
+      setReacherSaving(false);
+    }
+  };
+
+  // Handle Self-Hosted Reacher Connection + Port 25 Test
+  const handleTestReacher = async () => {
+    setReacherTesting(true);
+    setReacherMsg(null);
+    try {
+      const res = await fetch("/api/v1/admin/reacher/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          baseUrl: reacherConfig.baseUrl.trim() || undefined,
+          apiSecret: reacherSecretInput.trim() || undefined,
+          fromEmail: reacherConfig.fromEmail.trim() || undefined,
+          helloName: reacherConfig.helloName.trim() || undefined,
+        }),
+      });
+      const json = await res.json();
+      const result = json?.data;
+      if (!res.ok || !result?.ok) {
+        setReacherSmtpStatus(result ? { reachable: Boolean(result.reachable), canConnectSmtp: result.canConnectSmtp } : null);
+        throw new Error(result?.error || json?.error || "Reacher connection test failed");
+      }
+
+      setReacherSmtpStatus({
+        reachable: true,
+        canConnectSmtp: result.canConnectSmtp,
+        latencyMs: result.latencyMs,
+      });
+
+      const smtpDesc =
+        result.canConnectSmtp === true
+          ? "SMTP Port 25 connectivity verified (can_connect_smtp: true)."
+          : result.canConnectSmtp === false
+          ? "Warning: Reacher is online, but outbound SMTP Port 25 appears blocked (can_connect_smtp: false)."
+          : "Reacher service is online.";
+
+      setReacherMsg({
+        type: result.canConnectSmtp === false ? "error" : "success",
+        text: `Reacher connected (${result.latencyMs ?? 0}ms). ${smtpDesc}`,
+      });
+    } catch (err: any) {
+      setReacherMsg({
+        type: "error",
+        text: err?.message || "Could not reach Reacher service",
+      });
+    } finally {
+      setReacherTesting(false);
     }
   };
 
@@ -726,7 +841,7 @@ export function ApifyAdminForm({
                       actors: { ...settings.actors, b2b_leads: e.target.value.trim() },
                     })
                   }
-                  helperText="Default: disarming_screw-owner/1-2-000-leads-apollo-scraper-replacement-b2b-b2c-leads (Apollo & ZoomInfo Alternative, $0.50/1k leads — includes mobile and email)"
+                  helperText="Default: pipelinelabs/lead-scraper-apollo-zoominfo-lusha (Pipeline Labs B2B Database, $0.80/1k leads — includes emails, phones & firmographics)"
                   className="font-mono text-xs"
                   required
                 />
@@ -922,19 +1037,19 @@ export function ApifyAdminForm({
                 <Input
                   label="B2B Leads Unit Price"
                   type="number"
-                  step="0.001"
-                  min={0.001}
+                  step="0.0001"
+                  min={0.0001}
                   value={settings.unitPrices.b2b_leads}
                   onChange={(e) =>
                     setSettings({
                       ...settings,
                       unitPrices: {
                         ...settings.unitPrices,
-                        b2b_leads: parseFloat(e.target.value) || 0.002,
+                        b2b_leads: parseFloat(e.target.value) || 0.0008,
                       },
                     })
                   }
-                  helperText="Default: $0.002 / lead"
+                  helperText="Default: $0.0008 / lead (~$0.80 per 1,000)"
                   required
                 />
               </div>
@@ -957,7 +1072,170 @@ export function ApifyAdminForm({
         </Card>
       </form>
 
-      {/* Card 3: Legacy Master Token (Backward-Compatibility Fallback) */}
+      {/* Card 3: Reacher Email Verifier (Self-Hosted) */}
+      <form onSubmit={handleSaveReacher}>
+        <Card>
+          <CardHeader>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <MailCheck size={18} className="text-brand" /> Reacher Email Verifier (Self-Hosted)
+                </CardTitle>
+                <CardDescription>
+                  100% free self-hosted SMTP email verification via reacherhq/backend (AES-256-GCM encrypted with REACHER_* env fallback).
+                </CardDescription>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <Badge variant={reacherConfig.enabled ? "success" : "warning"} size="sm">
+                  {reacherConfig.enabled ? "Enabled" : "Disabled"}
+                </Badge>
+                {reacherConfig.maskedSecret && (
+                  <span className="font-mono text-xs font-semibold text-fg rounded bg-surface px-2 py-0.5 border border-border">
+                    Secret: {reacherConfig.maskedSecret}
+                  </span>
+                )}
+                {reacherSmtpStatus && (
+                  <Badge
+                    variant={
+                      reacherSmtpStatus.reachable && reacherSmtpStatus.canConnectSmtp !== false
+                        ? "success"
+                        : "warning"
+                    }
+                    size="sm"
+                  >
+                    {reacherSmtpStatus.canConnectSmtp === true
+                      ? "Online · Port 25 OK"
+                      : reacherSmtpStatus.canConnectSmtp === false
+                      ? "Online · Port 25 Blocked"
+                      : "Online"}
+                  </Badge>
+                )}
+              </div>
+            </div>
+          </CardHeader>
+
+          <CardContent className="space-y-4 pt-0">
+            <div className="grid gap-4 sm:grid-cols-12 items-end">
+              <div className="sm:col-span-6 space-y-1">
+                <Input
+                  label="Reacher Base URL"
+                  type="url"
+                  placeholder="http://172.17.0.1:8080 or http://reacher:8080"
+                  value={reacherConfig.baseUrl}
+                  onChange={(e) =>
+                    setReacherConfig({ ...reacherConfig, baseUrl: e.target.value })
+                  }
+                  helperText="Default: http://172.17.0.1:8080"
+                  className="font-mono text-xs h-9"
+                  required
+                />
+              </div>
+
+              <div className="sm:col-span-6 space-y-1">
+                <label className="label text-xs font-medium">
+                  Reacher Secret Header (Optional)
+                </label>
+                <input
+                  type="password"
+                  placeholder={
+                    reacherConfig.maskedSecret
+                      ? `Saved (${reacherConfig.maskedSecret}) — enter new secret to replace`
+                      : "Optional x-reacher-secret header value"
+                  }
+                  value={reacherSecretInput}
+                  onChange={(e) => setReacherSecretInput(e.target.value)}
+                  className="input h-9 text-xs font-mono w-full"
+                />
+                <p className="text-[11px] text-muted">
+                  Sent as x-reacher-secret only when configured.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-12 items-end">
+              <div className="sm:col-span-5">
+                <Input
+                  label="SMTP From Email"
+                  type="email"
+                  placeholder="support@cerkitlabs.tech"
+                  value={reacherConfig.fromEmail}
+                  onChange={(e) =>
+                    setReacherConfig({ ...reacherConfig, fromEmail: e.target.value })
+                  }
+                  helperText="Avoids localhost rejections during SMTP handshake"
+                  className="font-mono text-xs h-9"
+                  required
+                />
+              </div>
+
+              <div className="sm:col-span-4">
+                <Input
+                  label="SMTP Hello Name"
+                  type="text"
+                  placeholder="cerkitlabs.tech"
+                  value={reacherConfig.helloName}
+                  onChange={(e) =>
+                    setReacherConfig({ ...reacherConfig, helloName: e.target.value })
+                  }
+                  helperText="EHLO/HELO domain sent to target MX"
+                  className="font-mono text-xs h-9"
+                  required
+                />
+              </div>
+
+              <div className="sm:col-span-3 flex items-center pb-5">
+                <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-fg px-3 py-2 rounded-lg bg-bgSubtle border border-border w-full h-9">
+                  <input
+                    type="checkbox"
+                    checked={reacherConfig.enabled}
+                    onChange={(e) =>
+                      setReacherConfig({ ...reacherConfig, enabled: e.target.checked })
+                    }
+                    className="rounded text-brand"
+                  />
+                  <span>Enable Email Verification</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Button type="submit" size="sm" disabled={reacherSaving || !hasEncryptionKey}>
+                <Save size={13} className="mr-1.5" />
+                {reacherSaving ? "Saving..." : "Save Reacher Settings"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleTestReacher}
+                disabled={reacherTesting}
+              >
+                <PlayCircle size={13} className={`mr-1.5 ${reacherTesting ? "animate-spin" : ""}`} />
+                {reacherTesting ? "Testing Connection..." : "Test Connection"}
+              </Button>
+            </div>
+
+            {reacherMsg && (
+              <div
+                className={`rounded-lg border px-3.5 py-2.5 text-xs flex items-center gap-2 ${
+                  reacherMsg.type === "success"
+                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                    : "border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400"
+                }`}
+              >
+                {reacherMsg.type === "success" ? (
+                  <CheckCircle2 size={14} className="shrink-0" />
+                ) : (
+                  <AlertCircle size={14} className="shrink-0" />
+                )}
+                <span>{reacherMsg.text}</span>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </form>
+
+      {/* Card 4: Legacy Master Token (Backward-Compatibility Fallback) */}
       <Card>
         <CardHeader>
           <div className="flex items-center justify-between">

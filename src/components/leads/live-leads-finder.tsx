@@ -28,8 +28,19 @@ import {
   ChevronDown,
   RotateCcw,
   FolderPlus,
+  Loader2,
+  Send,
+  AlertCircle,
 } from "lucide-react";
 import { SaveToListDialog, type SaveToListResult } from "@/components/leads/save-to-list-dialog";
+import { EmailVerificationBadge } from "@/components/leads/email-verification-badge";
+import {
+  PIPELINE_LABS_INDUSTRIES,
+  PIPELINE_LABS_COUNTRIES,
+  PIPELINE_LABS_SENIORITY_OPTIONS,
+  PIPELINE_LABS_COMPANY_SIZE_OPTIONS,
+  normalizeCountryFullName,
+} from "@/lib/pipeline-labs";
 import {
   STANDARD_EXPORT_HEADERS,
   generateCsvContent,
@@ -64,6 +75,9 @@ export interface ComprehensiveLead {
   company_name: string;
   email?: string;
   email_status?: string;
+  email_verification_status?: string;
+  email_verification_provider?: string;
+  email_verified_at?: string;
   email_type?: string;
   email_source?: string;
   additional_emails?: string[];
@@ -334,7 +348,7 @@ export function LiveLeadsFinder({
   const [metaAdStatus, setMetaAdStatus] = useState<"active" | "all">("active");
   const [selectedTitles, setSelectedTitles] = useState<string[]>(["CEO", "Founder", "Managing Director"]);
   const [customTitleInput, setCustomTitleInput] = useState("");
-  const [linkedinCountry, setLinkedinCountry] = useState("US");
+  const [linkedinCountry, setLinkedinCountry] = useState("United States");
   const [linkedinState, setLinkedinState] = useState("");
   const [linkedinCity, setLinkedinCity] = useState("");
   const [linkedinIndustry, setLinkedinIndustry] = useState("");
@@ -343,6 +357,14 @@ export function LiveLeadsFinder({
 
   const [loading, setLoading] = useState(false);
   const [scraping, setScraping] = useState(false);
+  const [verifyingEmails, setVerifyingEmails] = useState(false);
+  const [verificationSummary, setVerificationSummary] = useState<{
+    verified: number;
+    catch_all: number;
+    invalid: number;
+    unknown: number;
+  } | null>(null);
+  const [verificationError, setVerificationError] = useState<string | null>(null);
   const [progressPct, setProgressPct] = useState(0);
   const [currentStep, setCurrentStep] = useState("");
   const [activeSearchId, setActiveSearchId] = useState<string | null>(null);
@@ -382,6 +404,9 @@ export function LiveLeadsFinder({
   const [linkedinFilterCompanySize, setLinkedinFilterCompanySize] = useState<string>("all");
   const [linkedinFilterHasEmail, setLinkedinFilterHasEmail] = useState<"all" | "yes" | "no">("all");
   const [linkedinFilterHasPhone, setLinkedinFilterHasPhone] = useState<"all" | "yes" | "no">("all");
+  const [linkedinFilterVerification, setLinkedinFilterVerification] = useState<
+    "all" | "verified" | "catch_all" | "invalid" | "unverified"
+  >("all");
   const [groupByCompany, setGroupByCompany] = useState<boolean>(false);
 
   // Close filter dropdown when clicking outside
@@ -472,6 +497,22 @@ export function LiveLeadsFinder({
       } else if (linkedinFilterHasPhone === "no") {
         result = result.filter((l) => (l.company_phones?.length || 0) === 0 && (l.founder_phones?.length || 0) === 0 && (l.extra?.founder_phones?.length || 0) === 0);
       }
+
+      if (linkedinFilterVerification !== "all") {
+        result = result.filter((l) => {
+          const vStatus = (l.email_verification_status || "").toLowerCase();
+          if (linkedinFilterVerification === "verified") {
+            return vStatus === "verified" || (!vStatus && l.email_status === "valid");
+          }
+          if (linkedinFilterVerification === "catch_all") {
+            return vStatus === "catch_all" || (!vStatus && l.email_status === "risky");
+          }
+          if (linkedinFilterVerification === "invalid") {
+            return vStatus === "invalid" || (!vStatus && l.email_status === "invalid");
+          }
+          return !vStatus && l.email_status !== "valid" && l.email_status !== "risky" && l.email_status !== "invalid";
+        });
+      }
     }
 
     if (requiredFields.length > 0) {
@@ -546,6 +587,7 @@ export function LiveLeadsFinder({
     linkedinFilterCompanySize,
     linkedinFilterHasEmail,
     linkedinFilterHasPhone,
+    linkedinFilterVerification,
     requiredFields,
     filterMatchMode,
     quickSearchQuery,
@@ -688,7 +730,9 @@ export function LiveLeadsFinder({
         try { setSelectedTitles(JSON.parse(savedLiTitles)); } catch {}
       }
       const savedLiCountry = sessionStorage.getItem("leadreach_lead_li_country") || sessionStorage.getItem("autohub_lead_li_country");
-      if (savedLiCountry) setLinkedinCountry(savedLiCountry);
+      if (savedLiCountry) {
+        setLinkedinCountry(normalizeCountryFullName(savedLiCountry) || "United States");
+      }
       const savedLiCity = sessionStorage.getItem("leadreach_lead_li_city") || sessionStorage.getItem("autohub_lead_li_city");
       if (savedLiCity) setLinkedinCity(savedLiCity);
     } catch {}
@@ -921,6 +965,8 @@ export function LiveLeadsFinder({
     const controller = new AbortController();
     abortControllerRef.current = controller;
     setLoading(true);
+    setVerificationSummary(null);
+    setVerificationError(null);
     setProgressPct(5);
     setCurrentStep("Connecting to lead search engine and starting extraction...");
     setStatusMessage(`Initializing search for "${cleanKw || (selectedTitles[0] || 'B2B Leads')}" in "${effectiveLoc}"...`);
@@ -1189,6 +1235,89 @@ export function LiveLeadsFinder({
     }
   };
 
+  // 2b. On-Demand Self-Hosted Reacher Email Verification for B2B Leads
+  const handleVerifyEmails = async () => {
+    const targetPool = selectedFilteredCount > 0 ? activeExportLeads : leads;
+    const targetLeadIds = targetPool
+      .filter((l) => Boolean(l.id) && Boolean(l.email || l.company_emails?.length || l.founder_emails?.length))
+      .map((l) => l.id as string);
+
+    if (targetLeadIds.length === 0 && !activeSearchId) {
+      setVerificationError("No saved leads with emails found to verify.");
+      return;
+    }
+
+    setVerifyingEmails(true);
+    setVerificationError(null);
+    setStatusMessage("Verifying unverified emails via Reacher SMTP checker...");
+
+    try {
+      const res = await fetch("/api/v1/leads/verify-emails", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          leadIds: targetLeadIds.length > 0 ? targetLeadIds : undefined,
+          searchId: targetLeadIds.length === 0 ? activeSearchId || undefined : undefined,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error || `Verification failed (HTTP ${res.status})`);
+      }
+
+      const data = json.data || {};
+      const updatedMap = new Map<string, any>();
+      for (const item of data.leads || []) {
+        if (item.id) updatedMap.set(String(item.id), item);
+      }
+
+      if (updatedMap.size > 0) {
+        const applyUpdate = (lead: ComprehensiveLead): ComprehensiveLead => {
+          if (!lead.id) return lead;
+          const upd = updatedMap.get(String(lead.id));
+          if (!upd) return lead;
+          return {
+            ...lead,
+            email_status: upd.email_status,
+            email_verification_status: upd.email_verification_status,
+            email_verification_provider: upd.email_verification_provider,
+            email_verified_at: upd.email_verified_at,
+          };
+        };
+
+        setLeads((prev) => prev.map(applyUpdate));
+        setSelectedLead((prev) => (prev ? applyUpdate(prev) : null));
+      }
+
+      const summary = data.summary || { verified: 0, catch_all: 0, invalid: 0, unknown: 0 };
+      setVerificationSummary(summary);
+      const processed = Number(data.processedCount || 0);
+      const skipped = Number(data.skippedAlreadyVerified || 0);
+
+      if (data.port25Warning) {
+        setVerificationError(
+          "Warning: Reacher reported outbound SMTP Port 25 may be blocked on the server (some emails returned Unknown)."
+        );
+      }
+
+      if (processed === 0 && skipped > 0) {
+        setStatusMessage(`All ${skipped} email(s) in this batch were already verified.`);
+      } else {
+        setStatusMessage(
+          `Email verification complete: ${summary.verified} Verified • ${summary.catch_all} Catch-All • ${summary.invalid} Invalid${
+            skipped > 0 ? ` (${skipped} already verified skipped)` : ""
+          }.`
+        );
+      }
+    } catch (err: any) {
+      const msg = err?.message || "Email verification failed.";
+      setVerificationError(msg);
+      setStatusMessage(`Verification error: ${msg}`);
+    } finally {
+      setVerifyingEmails(false);
+    }
+  };
+
   // Export as TSV / HTML to clipboard
   const handleCopyTsv = async () => {
     if (activeExportLeads.length === 0) return;
@@ -1338,8 +1467,8 @@ export function LiveLeadsFinder({
                       setSelectedTitles(["Owner", "Founder", "CEO", "Managing Director"]);
                       setSelectedSeniority([]);
                       setKeyword("");
-                      setLinkedinIndustry("marketing & advertising");
-                      setLinkedinCountry("US");
+                      setLinkedinIndustry("Marketing & Advertising");
+                      setLinkedinCountry("United States");
                       setLinkedinState("");
                       setLinkedinCity("");
                       setCompanySize("");
@@ -1355,9 +1484,9 @@ export function LiveLeadsFinder({
                       setSelectedTitles(["Broker", "Owner", "Principal"]);
                       setSelectedSeniority([]);
                       setKeyword("");
-                      setLinkedinIndustry("real estate");
-                      setLinkedinCountry("US");
-                      setLinkedinState("TX");
+                      setLinkedinIndustry("Real Estate");
+                      setLinkedinCountry("United States");
+                      setLinkedinState("Texas");
                       setLinkedinCity("");
                       setCompanySize("");
                       setMaxResultsStr("10");
@@ -1372,9 +1501,9 @@ export function LiveLeadsFinder({
                       setSelectedTitles(["Founder", "Co-Founder", "CEO"]);
                       setSelectedSeniority([]);
                       setKeyword("");
-                      setLinkedinIndustry("computer software");
-                      setLinkedinCountry("US");
-                      setLinkedinState("");
+                      setLinkedinIndustry("Computer Software");
+                      setLinkedinCountry("United States");
+                      setLinkedinState("California");
                       setLinkedinCity("");
                       setCompanySize("");
                       setMaxResultsStr("10");
@@ -1386,12 +1515,12 @@ export function LiveLeadsFinder({
                   <button
                     type="button"
                     onClick={() => {
-                      setSelectedTitles(["Dentist", "Practice Owner", "Doctor"]);
+                      setSelectedTitles(["Dentist", "Practice Owner", "Owner"]);
                       setSelectedSeniority([]);
-                      setKeyword("");
-                      setLinkedinIndustry("hospital & health care");
-                      setLinkedinCountry("US");
-                      setLinkedinState("");
+                      setKeyword("Dental");
+                      setLinkedinIndustry("Medical Practice");
+                      setLinkedinCountry("United States");
+                      setLinkedinState("Florida");
                       setLinkedinCity("");
                       setCompanySize("");
                       setMaxResultsStr("10");
@@ -1411,24 +1540,18 @@ export function LiveLeadsFinder({
                     type="text"
                     list="b2b-industries-list"
                     className="input h-11 w-full text-sm placeholder:text-muted focus:ring-2 focus:ring-primary/40 focus:border-primary"
-                    placeholder="e.g. Computer Software, Real Estate, Marketing"
+                    placeholder="e.g. Computer Software, Real Estate, Marketing & Advertising"
                     value={linkedinIndustry}
                     onChange={(e) => setLinkedinIndustry(e.target.value)}
                   />
                   <datalist id="b2b-industries-list">
-                    <option value="Computer Software" />
-                    <option value="Information Technology & Services" />
-                    <option value="Internet" />
-                    <option value="Marketing & Advertising" />
-                    <option value="Real Estate" />
-                    <option value="Financial Services" />
-                    <option value="Management Consulting" />
-                    <option value="Hospital & Health Care" />
-                    <option value="Construction" />
-                    <option value="Retail" />
-                    <option value="Automotive" />
-                    <option value="Staffing & Recruiting" />
+                    {PIPELINE_LABS_INDUSTRIES.map((ind) => (
+                      <option key={ind} value={ind} />
+                    ))}
                   </datalist>
+                  <p className="text-[11px] text-muted mt-1">
+                    Pick from 93 standard industries or enter a custom niche (auto-routed to keywords).
+                  </p>
                 </div>
 
                 <div>
@@ -1465,10 +1588,13 @@ export function LiveLeadsFinder({
                   <select
                     className="input h-10 text-sm"
                     value={linkedinCountry}
-                    onChange={(e) => setLinkedinCountry(e.target.value)}
+                    onChange={(e) => {
+                      setLinkedinCountry(e.target.value);
+                      try { sessionStorage.setItem("leadreach_lead_li_country", e.target.value); } catch {}
+                    }}
                   >
-                    {META_COUNTRIES.map((c) => (
-                      <option key={c.code} value={c.code} className="bg-surface">
+                    {PIPELINE_LABS_COUNTRIES.map((c) => (
+                      <option key={c.code} value={c.name} className="bg-surface">
                         {c.name}
                       </option>
                     ))}
@@ -1476,11 +1602,11 @@ export function LiveLeadsFinder({
                 </div>
 
                 <div>
-                  <label className="label">US State (Code or Name)</label>
+                  <label className="label">State / Region (Code or Full Name)</label>
                   <input
                     type="text"
                     className="input h-10 text-sm placeholder:text-muted"
-                    placeholder="e.g. NY, CA, TX, FL"
+                    placeholder="e.g. TX, California, FL, New York"
                     value={linkedinState}
                     onChange={(e) => setLinkedinState(e.target.value)}
                   />
@@ -1498,7 +1624,7 @@ export function LiveLeadsFinder({
                 </div>
               </div>
 
-              {/* Row 3: Company Size & Verified Contacts Toggles */}
+              {/* Row 3: Company Size & Contact Filters */}
               <div className="grid gap-4 sm:grid-cols-3">
                 <div>
                   <label className="label">Company Size</label>
@@ -1508,17 +1634,11 @@ export function LiveLeadsFinder({
                     onChange={(e) => setCompanySize(e.target.value)}
                   >
                     <option value="">Any company size</option>
-                    <option value="1-10">1 – 10 employees (Seed / Boutique)</option>
-                    <option value="11-20">11 – 20 employees (Small)</option>
-                    <option value="21-50">21 – 50 employees</option>
-                    <option value="51-100">51 – 100 employees (Medium)</option>
-                    <option value="101-200">101 – 200 employees</option>
-                    <option value="201-500">201 – 500 employees (Mid-Market)</option>
-                    <option value="501-1000">501 – 1,000 employees</option>
-                    <option value="1001-2000">1,001 – 2,000 employees</option>
-                    <option value="2001-5000">2,001 – 5,000 employees</option>
-                    <option value="5001-10000">5,001 – 10,000 employees</option>
-                    <option value="10000+">10,000+ employees (Enterprise)</option>
+                    {PIPELINE_LABS_COMPANY_SIZE_OPTIONS.map((sz) => (
+                      <option key={sz.value} value={sz.value}>
+                        {sz.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -1530,7 +1650,7 @@ export function LiveLeadsFinder({
                       onChange={(e) => setRequireEmailOnly(e.target.checked)}
                       className="rounded text-brand"
                     />
-                    <span>Only leads with verified email</span>
+                    <span>Only leads with email</span>
                   </label>
                 </div>
 
@@ -1557,18 +1677,7 @@ export function LiveLeadsFinder({
                   <span className="text-[11px] text-muted">Select one or more roles</span>
                 </div>
                 <div className="flex flex-wrap gap-2 pt-1">
-                  {[
-                    { id: "founder", label: "Founder" },
-                    { id: "owner", label: "Owner" },
-                    { id: "c_suite", label: "Executive (C-Suite)" },
-                    { id: "director", label: "Director" },
-                    { id: "partner", label: "Partner" },
-                    { id: "vp", label: "VP" },
-                    { id: "head", label: "Head" },
-                    { id: "manager", label: "Manager" },
-                    { id: "senior", label: "Senior" },
-                    { id: "entry", label: "Entry Level" },
-                  ].map((s) => {
+                  {PIPELINE_LABS_SENIORITY_OPTIONS.map((s) => {
                     const isChecked = selectedSeniority.includes(s.id);
                     return (
                       <label
@@ -1847,7 +1956,7 @@ export function LiveLeadsFinder({
         <div className="mt-3 pt-3 border-t border-border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-[11px] text-muted">
           <span>
             {isLinkedIn
-              ? "Notice: Scraping B2B leads via AgenticData (Apollo & ZoomInfo Alternative) at $0.50/1k — includes verified business emails and direct mobile numbers."
+              ? `Notice: Powered by Pipeline Labs B2B Database (~$${((apifyStatus?.unitPrices?.b2b_leads ?? 0.0008) * 1000).toFixed(2)}/1k leads) — includes business emails, direct phones, and rich firmographics.`
               : "Notice: Lead generation runs server-side with strict per-job spend safety limits."}
           </span>
           <span>Automated tenant deduplication skips duplicate contacts.</span>
@@ -1915,6 +2024,37 @@ export function LiveLeadsFinder({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {isLinkedIn && (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={handleVerifyEmails}
+                disabled={leads.length === 0 || verifyingEmails}
+                loading={verifyingEmails}
+                leftIcon={verifyingEmails ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />}
+                title="Verify unverified emails with self-hosted Reacher"
+              >
+                {verifyingEmails
+                  ? "Verifying Emails..."
+                  : selectedFilteredCount > 0
+                  ? `Verify Emails (${selectedFilteredCount})`
+                  : "Verify Emails"}
+              </Button>
+            )}
+
+            {isLinkedIn && activeSearchId && leads.some((l) => l.email_verification_status === "verified" || l.email_status === "valid") && (
+              <Link href={`/app/outreach/new?search_id=${activeSearchId}&verified_only=1`}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  leftIcon={<Send size={13} />}
+                  title="Send only Verified leads to Cold Outreach"
+                >
+                  Send Verified to Outreach
+                </Button>
+              </Link>
+            )}
+
             {!isLinkedIn && (
               <Button
                 variant="outline"
@@ -2247,6 +2387,61 @@ export function LiveLeadsFinder({
           </div>
         )}
 
+        {verificationError && (
+          <div
+            role="alert"
+            className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2">
+              <AlertCircle size={14} className="shrink-0" />
+              <span>{verificationError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setVerificationError(null)}
+              className="text-xs font-semibold hover:opacity-75 cursor-pointer"
+            >
+              ×
+            </button>
+          </div>
+        )}
+
+        {isLinkedIn && verificationSummary && (
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 flex-wrap">
+              <ShieldCheck size={14} className="text-emerald-500 shrink-0" />
+              <span className="font-semibold text-fg">Verification Summary:</span>
+              <span className="badge border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] px-2 py-0.5 font-semibold">
+                {verificationSummary.verified} Verified
+              </span>
+              <span className="badge border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] px-2 py-0.5 font-semibold">
+                {verificationSummary.catch_all} Catch-All
+              </span>
+              <span className="badge border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[11px] px-2 py-0.5 font-semibold">
+                {verificationSummary.invalid} Invalid
+              </span>
+              {verificationSummary.unknown > 0 && (
+                <span className="badge border-border bg-surface-2 text-muted text-[11px] px-2 py-0.5">
+                  {verificationSummary.unknown} Unknown
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                setLinkedinFilterVerification((prev) => (prev === "verified" ? "all" : "verified"))
+              }
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                linkedinFilterVerification === "verified"
+                  ? "bg-emerald-600 text-white border-emerald-600"
+                  : "bg-surface text-fg border-border hover:border-emerald-500/50"
+              }`}
+            >
+              {linkedinFilterVerification === "verified" ? "Showing Verified Only" : "Show Verified Only"}
+            </button>
+          </div>
+        )}
+
         {exportedSheetUrl && (
           <div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-3.5 text-xs text-emerald-300 flex items-center justify-between gap-3 animate-fade-in">
             <div className="flex items-center gap-2">
@@ -2484,11 +2679,24 @@ export function LiveLeadsFinder({
               className="bg-surface text-fg border border-border rounded-lg px-2.5 py-1 text-xs focus:ring-1 focus:ring-brand focus:outline-none"
             >
               <option value="all">Company Size: All</option>
-              <option value="1-10">1 – 10 employees</option>
-              <option value="11-50">11 – 50 employees</option>
-              <option value="51-200">51 – 200 employees</option>
-              <option value="201-500">201 – 500 employees</option>
-              <option value="500">500+ employees</option>
+              {PIPELINE_LABS_COMPANY_SIZE_OPTIONS.map((sz) => (
+                <option key={sz.value} value={sz.value}>
+                  {sz.value} employees
+                </option>
+              ))}
+            </select>
+
+            {/* Email Verification Status */}
+            <select
+              value={linkedinFilterVerification}
+              onChange={(e) => setLinkedinFilterVerification(e.target.value as any)}
+              className="bg-surface text-fg border border-border rounded-lg px-2.5 py-1 text-xs focus:ring-1 focus:ring-brand focus:outline-none"
+            >
+              <option value="all">Verification: All</option>
+              <option value="verified">Verified Only</option>
+              <option value="catch_all">Catch-All</option>
+              <option value="invalid">Invalid</option>
+              <option value="unverified">Unverified</option>
             </select>
 
             {/* Has Email */}
@@ -2530,6 +2738,7 @@ export function LiveLeadsFinder({
             {/* Reset button if any filter active */}
             {(linkedinFilterSeniority !== "all" ||
               linkedinFilterCompanySize !== "all" ||
+              linkedinFilterVerification !== "all" ||
               linkedinFilterHasEmail !== "all" ||
               linkedinFilterHasPhone !== "all" ||
               groupByCompany) && (
@@ -2538,6 +2747,7 @@ export function LiveLeadsFinder({
                 onClick={() => {
                   setLinkedinFilterSeniority("all");
                   setLinkedinFilterCompanySize("all");
+                  setLinkedinFilterVerification("all");
                   setLinkedinFilterHasEmail("all");
                   setLinkedinFilterHasPhone("all");
                   setGroupByCompany(false);
@@ -3141,27 +3351,24 @@ export function LiveLeadsFinder({
                           <div className="lg:hidden text-[10px] uppercase font-bold text-muted">Contacts:</div>
                           <div className="space-y-1">
                             {founderEmails.length > 0 || companyEmails.length > 0 || l.extra?.founder_email ? (
-                              Array.from(new Set([...founderEmails, ...companyEmails, l.extra?.founder_email].filter(Boolean))).map((em: any, emIdx: number) => {
-                                const isEmailVerified =
-                                  l.email_status === "valid" || l.extra?.email_status === "verified";
-                                return (
-                                  <div
-                                    key={emIdx}
-                                    className="badge border-border text-fg bg-surface-2/50 font-mono text-[10px] px-2 py-0.5 flex items-center gap-1.5 rounded-md break-all truncate"
-                                    title={
-                                      isEmailVerified
-                                        ? `Verified Email: ${em}`
-                                        : `Found on website (unverified): ${em}`
-                                    }
-                                  >
-                                    <Mail size={10} className="shrink-0 text-brand" />
-                                    <span className="truncate">{em}</span>
-                                    <span className="ml-auto text-[8px] bg-surface border border-border px-1 rounded uppercase font-sans text-muted">
-                                      {isEmailVerified ? "verified" : "unverified"}
-                                    </span>
-                                  </div>
-                                );
-                              })
+                              Array.from(new Set([...founderEmails, ...companyEmails, l.extra?.founder_email].filter(Boolean))).map((em: any, emIdx: number) => (
+                                <div
+                                  key={emIdx}
+                                  className="badge border-border text-fg bg-surface-2/50 font-mono text-[10px] px-2 py-0.5 flex items-center gap-1.5 rounded-md break-all truncate"
+                                  title={em}
+                                >
+                                  <Mail size={10} className="shrink-0 text-brand" />
+                                  <span className="truncate">{em}</span>
+                                  <span className="ml-auto shrink-0">
+                                    <EmailVerificationBadge
+                                      verificationStatus={l.email_verification_status}
+                                      emailStatus={l.email_status}
+                                      emailSource={l.email_source}
+                                      compact
+                                    />
+                                  </span>
+                                </div>
+                              ))
                             ) : (
                               <span className="text-muted text-[10px] italic block">Email: Not Available</span>
                             )}
@@ -4029,25 +4236,22 @@ export function LiveLeadsFinder({
                 <div className="grid gap-3 sm:grid-cols-2 text-xs">
                   <div>
                     <span className="text-muted block text-[11px] mb-1">
-                      {selectedLead.email_status === "valid" || selectedLead.extra?.email_status === "verified"
-                        ? "Direct Verified Email"
-                        : "Email Found on Website (unverified)"}
+                      Email Verification Status
                     </span>
                     {selectedLead.founder_emails?.length || selectedLead.extra?.founder_email || selectedLead.company_emails?.length ? (
                       <div className="space-y-1 font-mono text-[11px] text-fg">
-                        {Array.from(new Set([...(selectedLead.founder_emails || []), ...(selectedLead.company_emails || []), selectedLead.extra?.founder_email].filter(Boolean))).map((em, idx) => {
-                          const isModalVerified =
-                            selectedLead.email_status === "valid" || selectedLead.extra?.email_status === "verified";
-                          return (
-                            <div key={idx} className="flex items-center gap-1.5">
-                              <Mail size={11} className="text-brand shrink-0" />
-                              <span className="font-semibold text-fg">{em}</span>
-                              <span className="badge border-border text-muted bg-surface-2 text-[9px] px-1 py-0">
-                                {isModalVerified ? "verified" : "unverified"}
-                              </span>
-                            </div>
-                          );
-                        })}
+                        {Array.from(new Set([...(selectedLead.founder_emails || []), ...(selectedLead.company_emails || []), selectedLead.extra?.founder_email].filter(Boolean))).map((em, idx) => (
+                          <div key={idx} className="flex items-center gap-1.5 flex-wrap">
+                            <Mail size={11} className="text-brand shrink-0" />
+                            <span className="font-semibold text-fg">{em}</span>
+                            <EmailVerificationBadge
+                              verificationStatus={selectedLead.email_verification_status}
+                              emailStatus={selectedLead.email_status}
+                              emailSource={selectedLead.email_source}
+                              compact
+                            />
+                          </div>
+                        ))}
                       </div>
                     ) : (
                       <span className="text-muted italic text-[11px]">Direct email not available</span>
@@ -4168,6 +4372,35 @@ export function LiveLeadsFinder({
                       <span className="text-muted italic">Not Available</span>
                     )}
                   </div>
+
+                  {selectedLead.extra?.annual_revenue && (
+                    <div>
+                      <span className="text-muted block text-[11px] mb-1">Annual Revenue</span>
+                      <span className="font-mono text-fg">{selectedLead.extra.annual_revenue}</span>
+                    </div>
+                  )}
+
+                  {Array.isArray(selectedLead.extra?.technologies) && selectedLead.extra.technologies.length > 0 && (
+                    <div className="sm:col-span-2">
+                      <span className="text-muted block text-[11px] mb-1">Technologies</span>
+                      <div className="flex flex-wrap gap-1">
+                        {selectedLead.extra.technologies.slice(0, 12).map((tech: string, tIdx: number) => (
+                          <span key={tIdx} className="badge border-border bg-surface text-muted text-[10px] px-1.5 py-0.5">
+                            {tech}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedLead.extra?.company_description && (
+                    <div className="sm:col-span-2">
+                      <span className="text-muted block text-[11px] mb-1">Company Description</span>
+                      <p className="text-fg/80 text-[11px] leading-relaxed">
+                        {selectedLead.extra.company_description}
+                      </p>
+                    </div>
+                  )}
                 </div>
               </div>
 

@@ -201,6 +201,7 @@ export function OutreachWizard({
       ? "custom"
       : "ai";
   const initialSearchId = searchParams.get("search_id") || "";
+  const initialOnlyVerified = searchParams.get("verified_only") === "1";
 
   const excludedLeadsCount = Number(searchParams.get("excluded_leads") || 0);
   const excludedMailboxesCount = Number(searchParams.get("excluded_mailboxes") || 0);
@@ -1720,6 +1721,7 @@ export function OutreachWizard({
             {recipientSource === "leads" && (
               <LeadSearchPicker
                 initialSearchId={initialSearchId}
+                initialOnlyVerified={initialOnlyVerified}
                 skipInitialAutoLoad={Boolean(
                   initialDraftCampaign && initialDraftCampaign.recipients.length > 0
                 )}

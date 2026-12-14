@@ -65,6 +65,10 @@ services:
       CTD_TLS_ASK_SECRET: ${CTD_TLS_ASK_SECRET:-}
       SELF_WARMUP_INTERVAL_MINUTES: ${SELF_WARMUP_INTERVAL_MINUTES:-15}
       SELF_WARMUP_MAX_PER_TICK: ${SELF_WARMUP_MAX_PER_TICK:-5}
+      REACHER_BASE_URL: ${REACHER_BASE_URL:-}
+      REACHER_API_SECRET: ${REACHER_API_SECRET:-}
+      REACHER_FROM_EMAIL: ${REACHER_FROM_EMAIL:-}
+      REACHER_HELLO_NAME: ${REACHER_HELLO_NAME:-}
       CSP_REPORT_ONLY: ${CSP_REPORT_ONLY:-false}
       TZ: UTC
     volumes:
@@ -167,6 +171,26 @@ services:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       retries: 10
+
+  reacher:
+    image: reacherhq/backend:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${REACHER_PORT:-8080}:8080"
+    environment:
+      RCH__HELLO_NAME: ${REACHER_HELLO_NAME:-cerkitlabs.tech}
+      RCH__FROM_EMAIL: ${REACHER_FROM_EMAIL:-support@cerkitlabs.tech}
+      RCH__HEADER_SECRET: ${REACHER_API_SECRET:-}
+    networks:
+      - leadreach_network
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+        reservations:
+          cpus: "0.1"
+          memory: 128M
 
 configs:
   caddyfile:

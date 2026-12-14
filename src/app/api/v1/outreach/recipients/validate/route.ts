@@ -11,6 +11,8 @@ const LEAD_VALIDATE_SELECT = {
   id: true,
   source: true,
   email: true,
+  email_status: true,
+  email_verification_status: true,
   company_name: true,
   phone: true,
   phone_raw: true,
@@ -26,6 +28,7 @@ const validateRequestSchema = z.object({
   searchId: z.string().optional(),
   onlyWithEmail: z.boolean().optional().default(true),
   onlyEnriched: z.boolean().optional().default(false),
+  onlyVerified: z.boolean().optional().default(false),
   rawRows: z.array(z.record(z.string(), z.any())).optional(),
   mapping: z
     .object({
@@ -63,7 +66,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const { source, searchId, onlyWithEmail, onlyEnriched, rawRows, mapping } = parsed.data;
+  const { source, searchId, onlyWithEmail, onlyEnriched, onlyVerified, rawRows, mapping } = parsed.data;
 
   // Case 1: Saved Lead Searches
   if (source === "leads") {
@@ -72,7 +75,7 @@ export async function POST(req: NextRequest) {
     }
 
     const whereClause: Prisma.leadsWhereInput = scoped(session.user.id, { search_id: searchId });
-    if (onlyWithEmail || onlyEnriched) {
+    if (onlyWithEmail || onlyEnriched || onlyVerified) {
       whereClause.email = { not: null };
     }
 
@@ -82,9 +85,15 @@ export async function POST(req: NextRequest) {
       take: 2000,
     });
 
-    const filteredLeads = onlyWithEmail || onlyEnriched
-      ? leads.filter((l: any) => typeof l.email === "string" && l.email.trim().length > 0)
-      : leads;
+    const filteredLeads = leads.filter((l: any) => {
+      if (onlyWithEmail || onlyEnriched || onlyVerified) {
+        if (typeof l.email !== "string" || l.email.trim().length === 0) return false;
+      }
+      if (onlyVerified) {
+        return l.email_verification_status === "verified" || l.email_status === "valid";
+      }
+      return true;
+    });
 
     const leadRows = filteredLeads.map((l: any) => {
       const extra = l.extra && typeof l.extra === "object" ? l.extra : {};

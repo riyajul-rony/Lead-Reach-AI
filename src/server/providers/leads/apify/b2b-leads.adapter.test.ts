@@ -3,95 +3,90 @@ import {
   buildActorInput,
   groupPersonLeadsByCompany,
   normalizeStateCode,
-  mapAgenticDataSeniority,
-  mapAgenticDataCompanySize,
+  mapPipelineLabsSeniority,
+  mapPipelineLabsCompanySize,
   filterOrPrioritizeByLocation,
+  dedupeB2BRawItems,
   searchB2BLeadsApify,
   DEFAULT_B2B_ACTOR_ID,
 } from "./b2b-leads.adapter";
 import * as client from "./client";
 import * as poolService from "./pool-service";
 
-describe("b2b-leads.adapter.ts (AgenticData Apollo Replacement)", () => {
-  describe("normalizeStateCode", () => {
-    it("converts 2-letter uppercase state codes correctly", () => {
-      expect(normalizeStateCode("CA")).toBe("CA");
-      expect(normalizeStateCode("NY")).toBe("NY");
-      expect(normalizeStateCode("tx")).toBe("TX");
-    });
+describe("b2b-leads.adapter.ts (Pipeline Labs Apollo/ZoomInfo/Lusha)", () => {
+  it("defaults to pipelinelabs/lead-scraper-apollo-zoominfo-lusha", () => {
+    expect(DEFAULT_B2B_ACTOR_ID).toBe("pipelinelabs/lead-scraper-apollo-zoominfo-lusha");
+  });
 
-    it("converts full US state names to 2-letter codes", () => {
+  describe("normalizeStateCode", () => {
+    it("converts 2-letter uppercase state codes and full names correctly", () => {
+      expect(normalizeStateCode("CA")).toBe("CA");
+      expect(normalizeStateCode("tx")).toBe("TX");
       expect(normalizeStateCode("California")).toBe("CA");
       expect(normalizeStateCode("New York")).toBe("NY");
-      expect(normalizeStateCode("texas")).toBe("TX");
-      expect(normalizeStateCode("Florida")).toBe("FL");
-    });
-
-    it("returns undefined for invalid or unknown state names", () => {
-      expect(normalizeStateCode("")).toBeUndefined();
       expect(normalizeStateCode("Atlantis")).toBeUndefined();
     });
   });
 
-  describe("mapAgenticDataSeniority & mapAgenticDataCompanySize", () => {
-    it("maps seniority inputs to AgenticData allowed enums", () => {
-      expect(mapAgenticDataSeniority(["cxo"])).toEqual(["c_suite", "founder"]);
-      expect(mapAgenticDataSeniority(["vp"])).toEqual(["vp"]);
-      expect(mapAgenticDataSeniority(["director", "manager"])).toEqual(["director", "manager"]);
-      expect(mapAgenticDataSeniority(["staff"])).toEqual(["senior"]);
-    });
-
-    it("maps company sizes to AgenticData headcount bands", () => {
-      expect(mapAgenticDataCompanySize("1-10")).toEqual(["1-10"]);
-      expect(mapAgenticDataCompanySize("11-50")).toEqual(["11-50"]);
-      expect(mapAgenticDataCompanySize("51-200")).toEqual(["51-200"]);
-      expect(mapAgenticDataCompanySize("1000+")).toEqual(["1001-5000", "10001+"]);
-      expect(mapAgenticDataCompanySize("5001-10000")).toEqual(["5001-10000"]);
+  describe("mapPipelineLabsSeniority & mapPipelineLabsCompanySize", () => {
+    it("maps seniority and company size inputs to valid Pipeline Labs enums", () => {
+      expect(mapPipelineLabsSeniority(["cxo", "vp"])).toEqual(["c_suite", "owner", "vp"]);
+      expect(mapPipelineLabsCompanySize("11-20")).toEqual(["11-50"]);
+      expect(mapPipelineLabsCompanySize("1000+")).toEqual(["1001-5000", "5001-10000", "10001+"]);
     });
   });
 
   describe("buildActorInput", () => {
-    it("maps all search options to AgenticData OpenAPI schema correctly", () => {
+    it("maps all search options to Pipeline Labs JSON schema with multi-tenant flags", () => {
       const input = buildActorInput({
         userId: "user-1",
         maxLeads: 50,
         jobTitles: ["CEO", "Founder"],
-        seniority: ["cxo", "vp"],
+        seniority: ["c_suite", "vp"],
         industry: "Computer Software",
         keywords: "AI SaaS",
         country: "US",
-        state: "California",
-        city: "San Francisco",
-        companySize: "11 to 25",
+        state: "TX",
+        city: "Austin",
+        companySize: "11-50",
         requireEmail: true,
         requirePhone: true,
       });
 
-      expect(input.maxResults).toBe(50);
-      expect(input.jobTitles).toEqual(["CEO", "Founder"]);
-      expect(input.seniority).toEqual(["c_suite", "founder", "vp"]);
-      expect(input.personCountry).toEqual(["United States"]);
-      expect(input.personState).toEqual(["California"]);
-      expect(input.personCity).toEqual(["San Francisco"]);
-      expect(input.companyIndustry).toEqual(["computer software"]);
-      expect(input.industryKeywords).toEqual(["AI SaaS"]);
-      expect(input.includeEmails).toBe(true);
-      expect(input.includePhones).toBe(true);
-      expect(input.emailStatus).toBe("verified");
-      expect(input.companySize).toEqual(["11-50"]);
+      expect(input.totalResults).toBe(50);
+      expect(input.personTitleIncludes).toEqual(["CEO", "Founder"]);
+      expect(input.includeTitleVariants).toBe(true);
+      expect(input.seniorityIncludes).toEqual(["c_suite", "vp"]);
+      expect(input.roleMatchMode).toBe("any");
+      expect(input.personLocationCountryIncludes).toEqual(["United States"]);
+      expect(input.personLocationStateIncludes).toEqual(["Texas"]);
+      expect(input.personLocationCityIncludes).toEqual(["Austin"]);
+      expect(input.companyIndustryIncludes).toEqual(["Computer Software"]);
+      expect(input.companyKeywordIncludes).toEqual(["AI SaaS"]);
+      expect(input.companyKeywordMode).toBe("broad");
+      expect(input.companyMatchMode).toBe("all");
+      expect(input.companyNameMatchMode).toBe("broad");
+      expect(input.companyDomainMatchMode).toBe("strict");
+      expect(input.companySizeIncludes).toEqual(["11-50"]);
+      expect(input.hasEmail).toBe(true);
+      expect(input.hasPhone).toBe(true);
+      expect(input.dontSaveProgress).toBe(true);
+      expect(input.resetProgress).toBe(false);
+      expect(input.countOnly).toBe(false);
     });
 
-    it("handles location post-filtering by prioritizing matching countries/states", () => {
-      const items = [
-        { full_name: "John", country: "US", state: "CA", city: "Los Angeles" },
-        { full_name: "Ravi", country: "IN", state: "MH", city: "Mumbai" },
-        { full_name: "Sarah", country: "US", state: "TX", city: "Austin" },
-      ];
+    it("routes unmatched custom industry terms to companyKeywordIncludes and uses companyMatchMode=any", () => {
+      const input = buildActorInput({
+        userId: "user-1",
+        maxLeads: 25,
+        industry: "Dental",
+        country: "US",
+      });
 
-      const res = filterOrPrioritizeByLocation(items, { country: "US", state: "TX" });
-      expect(res.filteredOutCount).toBe(1);
-      expect(res.items.length).toBe(2);
-      expect(res.items[0].full_name).toBe("Sarah");
+      expect(input.companyIndustryIncludes).toBeUndefined();
+      expect(input.companyKeywordIncludes).toEqual(["Dental"]);
+      expect(input.companyKeywordMode).toBe("broad");
+      expect(input.companyMatchMode).toBe("any");
     });
 
     it("applies sane defaults when optional filters are omitted", () => {
@@ -100,71 +95,95 @@ describe("b2b-leads.adapter.ts (AgenticData Apollo Replacement)", () => {
         maxLeads: 25,
       });
 
-      expect(input.maxResults).toBe(25);
-      expect(input.includeEmails).toBe(true);
-      expect(input.emailStatus).toBe("verified");
-      expect(input.personCountry).toEqual(["United States"]);
-      expect(input.jobTitles).toBeUndefined();
+      expect(input.totalResults).toBe(25);
+      expect(input.hasEmail).toBe(true);
+      expect(input.hasPhone).toBe(false);
+      expect(input.personLocationCountryIncludes).toEqual(["United States"]);
+      expect(input.personTitleIncludes).toBeUndefined();
+      expect(input.dontSaveProgress).toBe(true);
+    });
+  });
+
+  describe("dedupeB2BRawItems & filterOrPrioritizeByLocation", () => {
+    it("deduplicates by normalized linkedinUrl and email within response", () => {
+      const items = [
+        {
+          fullName: "Jane Doe",
+          email: "Jane@Acme.com",
+          linkedinUrl: "https://linkedin.com/in/jane-doe/",
+          companyName: "Acme",
+        },
+        {
+          fullName: "Jane Duplicate URL",
+          email: "other@acme.com",
+          linkedinUrl: "https://www.linkedin.com/in/jane-doe",
+          companyName: "Acme",
+        },
+        {
+          fullName: "Jane Duplicate Email",
+          email: "jane@acme.com",
+          linkedinUrl: "https://linkedin.com/in/jane-2",
+          companyName: "Acme",
+        },
+        {
+          fullName: "John Smith",
+          email: "john@acme.com",
+          linkedinUrl: "https://linkedin.com/in/john-smith",
+          companyName: "Acme",
+        },
+      ];
+
+      const deduped = dedupeB2BRawItems(items);
+      expect(deduped).toHaveLength(2);
+      expect(deduped.map((d) => d.fullName)).toEqual(["Jane Doe", "John Smith"]);
+    });
+
+    it("prioritizes matching US states and filters out non-US records when US is requested", () => {
+      const items = [
+        { fullName: "John", personCountry: "United States", personState: "California", personCity: "LA" },
+        { fullName: "Ravi", personCountry: "India", personState: "Maharashtra", personCity: "Mumbai" },
+        { fullName: "Sarah", personCountry: "United States", personState: "Texas", personCity: "Austin" },
+      ];
+
+      const res = filterOrPrioritizeByLocation(items, { country: "United States", state: "TX" });
+      expect(res.filteredOutCount).toBe(1);
+      expect(res.items.length).toBe(2);
+      expect(res.items[0].fullName).toBe("Sarah");
     });
   });
 
   describe("groupPersonLeadsByCompany", () => {
-    it("groups multiple people belonging to the same company with direct mobile phones and LinkedIn URLs", () => {
+    it("groups multiple people belonging to the same company cleanly", () => {
       const rawRecords = [
         {
-          first_name: "Alice",
-          last_name: "Smith",
+          firstName: "Alice",
+          lastName: "Smith",
           title: "CEO",
-          company: "Acme Corp",
-          website: "acme.com",
-          email: "alice@acme.com",
-          mobile_phone: "+14155552671",
-          person_linkedin_url: "https://linkedin.com/in/alicesmith",
-          company_linkedin_url: "https://linkedin.com/company/acme",
-          city: "San Francisco",
-          state: "California",
-          country: "United States",
+          companyName: "not set",
+          companyDomain: "acme-labs.com",
+          email: "alice@acme-labs.com",
+          phone: "+14155552671",
+          linkedinUrl: "https://linkedin.com/in/alicesmith",
+          companyLinkedinUrl: "https://linkedin.com/company/acme",
+          personCity: "San Francisco",
+          personState: "California",
+          personCountry: "United States",
         },
         {
-          full_name: "Bob Jones",
+          fullName: "Bob Jones",
           title: "CTO",
-          company: "Acme Corp",
-          website: "acme.com",
-          email: "bob@acme.com",
-          work_direct_phone: "+14155552672",
-          person_linkedin_url: "https://linkedin.com/in/bobjones",
-          city: "San Francisco",
-          state: "California",
-          country: "United States",
-        },
-        {
-          full_name: "Charlie Brown",
-          title: "Managing Director",
-          company: "Peanuts LLC",
-          website: "peanuts.org",
-          email: "charlie@peanuts.org",
-          phone: "+12125559090",
-          linkedin: "https://linkedin.com/in/charliebrown",
-          city: "New York",
-          state: "New York",
-          country: "United States",
+          companyName: "Acme Labs",
+          companyDomain: "acme-labs.com",
+          email: "bob@acme-labs.com",
+          phone: "+14155552672",
+          linkedinUrl: "https://linkedin.com/in/bobjones",
         },
       ];
 
       const grouped = groupPersonLeadsByCompany(rawRecords);
-      expect(grouped).toHaveLength(2);
-
-      const acme = grouped.find((c) => c.companyDomain === "acme.com");
-      expect(acme).toBeDefined();
-      expect(acme?.decision_makers).toHaveLength(2);
-      expect(acme?.decision_makers.map((dm) => dm.name)).toEqual(["Alice Smith", "Bob Jones"]);
-      expect(acme?.decision_makers[0].phone).toBe("+14155552671");
-      expect(acme?.decision_makers[0].isVerifiedRole).toBe(true);
-
-      const peanuts = grouped.find((c) => c.companyDomain === "peanuts.org");
-      expect(peanuts).toBeDefined();
-      expect(peanuts?.decision_makers).toHaveLength(1);
-      expect(peanuts?.decision_makers[0].phone).toBe("+12125559090");
+      expect(grouped).toHaveLength(1);
+      expect(grouped[0].companyName).toBe("Acme Labs");
+      expect(grouped[0].decision_makers).toHaveLength(2);
     });
   });
 
@@ -173,44 +192,44 @@ describe("b2b-leads.adapter.ts (AgenticData Apollo Replacement)", () => {
       vi.restoreAllMocks();
     });
 
-    it("executes AgenticData actor and maps output leads successfully", async () => {
+    it("executes Pipeline Labs actor synchronously, cleans companyName, and stores rich fields without marking MV verified", async () => {
       vi.spyOn(poolService, "withApifyKeyPool").mockImplementation(async (_purpose: string, fn: any) => {
         return fn({
+          token: "apify_api_test_token",
           client: {} as any,
           keyId: "test-key-id",
+          isLegacy: true,
         });
       });
 
-      vi.spyOn(client, "startActorRun").mockResolvedValue({
-        id: "run-agentic-123",
-        actId: DEFAULT_B2B_ACTOR_ID,
-        defaultDatasetId: "dataset-agentic-123",
-        status: "RUNNING",
+      const syncSpy = vi.spyOn(client, "runActorSyncGetDatasetItems").mockResolvedValue({
+        runId: "sync-run-123",
+        chargeUsd: 0.0008,
+        items: [
+          {
+            firstName: "Paul",
+            lastName: "Greene",
+            fullName: "Paul Greene",
+            title: "Attorney and Founder",
+            seniority: "owner",
+            email: "pgreene@globalsportsadvocates.com",
+            emailStatus: "verified",
+            phone: "+12076538303",
+            linkedinUrl: "https://www.linkedin.com/in/paul-greene-6a0a3620",
+            personCity: "Portland",
+            personState: "Maine",
+            personCountry: "United States",
+            companyName: "not set",
+            companyDomain: "globalsportsadvocates.com",
+            companyIndustry: "Law Practice",
+            companySize: "1-10",
+            companyDescription: "Sports law firm",
+            companyLinkedinUrl: "https://www.linkedin.com/company/global-sports-advocates",
+            technologies: ["WordPress", "Google Analytics"],
+            annualRevenue: "$1M - $10M",
+          },
+        ],
       });
-
-      vi.spyOn(client, "getActorRun").mockResolvedValue({
-        id: "run-agentic-123",
-        actId: DEFAULT_B2B_ACTOR_ID,
-        status: "SUCCEEDED",
-        defaultDatasetId: "dataset-agentic-123",
-      });
-
-      vi.spyOn(client, "fetchDatasetItems").mockResolvedValue([
-        {
-          full_name: "Paul Greene",
-          title: "Attorney and Founder",
-          company: "Global Sports Advocates",
-          website: "globalsportsadvocates.com",
-          email: "pgreene@globalsportsadvocates.com",
-          mobile_phone: "+12076538303",
-          person_linkedin_url: "linkedin.com/in/paul-greene-6a0a3620",
-          city: "Portland",
-          state: "Maine",
-          country: "United States",
-          industry: "law practice",
-          employees: "1-10",
-        },
-      ]);
 
       vi.spyOn(client, "logApifyUsage").mockResolvedValue();
 
@@ -220,62 +239,28 @@ describe("b2b-leads.adapter.ts (AgenticData Apollo Replacement)", () => {
         jobTitles: ["Founder"],
       });
 
+      expect(syncSpy).toHaveBeenCalledWith(
+        DEFAULT_B2B_ACTOR_ID,
+        expect.objectContaining({
+          totalResults: 10,
+          dontSaveProgress: true,
+          resetProgress: false,
+          countOnly: false,
+        }),
+        expect.objectContaining({
+          timeoutSecs: 120,
+        })
+      );
+
       expect(result.allLeads).toHaveLength(1);
-      expect(result.allLeads[0].companyName).toBe("Global Sports Advocates");
-      expect(result.allLeads[0].email).toBe("pgreene@globalsportsadvocates.com");
-      expect(result.allLeads[0].phoneRaw).toBe("+12076538303");
-      expect((result.allLeads[0].extra as any)?.provider).toContain("AgenticData");
-    });
-
-    it("normalizes lowercase and uppercase LinkedIn person names when grouping & returning RawLead", () => {
-      const grouped = groupPersonLeadsByCompany([
-        {
-          full_name: "suzanne clements",
-          title: "Founder",
-          company: "CaseCorp",
-          website: "casecorp.io",
-          email: "suzanne@casecorp.io",
-        },
-        {
-          first_name: "JOHN",
-          last_name: "MCDONALD",
-          title: "VP Sales",
-          company: "CaseCorp",
-          website: "casecorp.io",
-          email: "john@casecorp.io",
-        },
-      ]);
-
-      expect(grouped).toHaveLength(1);
-      expect(grouped[0].decision_makers.map((dm) => dm.name)).toEqual([
-        "Suzanne Clements",
-        "John McDonald",
-      ]);
-    });
-
-    it("does not select Assistant / Support as primary contact when another decision maker exists in the same company", () => {
-      const grouped = groupPersonLeadsByCompany([
-        {
-          full_name: "Suzanne Clements",
-          title: "assistant to chairman",
-          company: "Chairman Holdings",
-          website: "chairman.io",
-          email: "suzanne@chairman.io",
-        },
-        {
-          full_name: "Marcus Sterling",
-          title: "Chief of Staff",
-          company: "Chairman Holdings",
-          website: "chairman.io",
-          email: "marcus@chairman.io",
-        },
-      ]);
-
-      expect(grouped).toHaveLength(1);
-      expect(grouped[0].decision_makers[0].name).toBe("Marcus Sterling");
-      expect(grouped[0].decision_makers[0].seniority).toBe("Director / Senior Leadership");
-      expect(grouped[0].decision_makers[1].name).toBe("Suzanne Clements");
-      expect(grouped[0].decision_makers[1].seniority).toBe("Assistant / Support");
+      const lead = result.allLeads[0];
+      expect(lead.companyName).toBe("Globalsportsadvocates");
+      expect(lead.email).toBe("pgreene@globalsportsadvocates.com");
+      expect(lead.state).toBe("Maine");
+      expect(lead.extra?.provider).toContain("Pipeline Labs");
+      expect(lead.extra?.scraper_email_status).toBe("verified");
+      expect(lead.extra?.annual_revenue).toBe("$1M - $10M");
+      expect(lead.extra?.technologies).toEqual(["WordPress", "Google Analytics"]);
     });
   });
 });

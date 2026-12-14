@@ -7,7 +7,7 @@ export const DEFAULT_APIFY_SETTINGS: ApifySettings = {
   actors: {
     google_maps: "kaix/google-maps-places-scraper",
     meta_ads: "igolaizola/facebook-ad-library-scraper",
-    b2b_leads: "disarming_screw-owner/1-2-000-leads-apollo-scraper-replacement-b2b-b2c-leads",
+    b2b_leads: "pipelinelabs/lead-scraper-apollo-zoominfo-lusha",
   },
   limits: {
     maxLinesPerRun: 5,
@@ -24,7 +24,7 @@ export const DEFAULT_APIFY_SETTINGS: ApifySettings = {
   unitPrices: {
     google_maps: 0.00008,
     meta_ads: 0.0008,
-    b2b_leads: 0.0005,
+    b2b_leads: 0.0008,
   },
 };
 
@@ -288,6 +288,12 @@ export async function getApifySettings(): Promise<ApifySettings> {
       const decrypted = decrypt(record.value_enc);
       const parsed = JSON.parse(decrypted);
 
+      const storedB2bActor = typeof parsed.actors?.b2b_leads === "string" ? parsed.actors.b2b_leads.trim() : "";
+      const isLegacyB2bActor =
+        !storedB2bActor ||
+        storedB2bActor.includes("disarming_screw-owner") ||
+        storedB2bActor.includes("1-2-000-leads");
+
       return {
         google_maps_provider: "kaix",
         actors: {
@@ -297,6 +303,9 @@ export async function getApifySettings(): Promise<ApifySettings> {
           meta_ads: parsed.actors?.meta_ads && parsed.actors.meta_ads !== "apify/facebook-ads-scraper"
             ? parsed.actors.meta_ads
             : "igolaizola/facebook-ad-library-scraper",
+          b2b_leads: isLegacyB2bActor
+            ? DEFAULT_APIFY_SETTINGS.actors.b2b_leads
+            : storedB2bActor,
         },
         limits: {
           ...DEFAULT_APIFY_SETTINGS.limits,
@@ -311,7 +320,10 @@ export async function getApifySettings(): Promise<ApifySettings> {
           ...(parsed.unitPrices || {}),
           google_maps: parsed.unitPrices?.google_maps ?? DEFAULT_APIFY_SETTINGS.unitPrices.google_maps,
           meta_ads: parsed.unitPrices?.meta_ads ?? DEFAULT_APIFY_SETTINGS.unitPrices.meta_ads,
-          b2b_leads: parsed.unitPrices?.b2b_leads ?? DEFAULT_APIFY_SETTINGS.unitPrices.b2b_leads,
+          b2b_leads:
+            isLegacyB2bActor && parsed.unitPrices?.b2b_leads === 0.0005
+              ? DEFAULT_APIFY_SETTINGS.unitPrices.b2b_leads
+              : (parsed.unitPrices?.b2b_leads ?? DEFAULT_APIFY_SETTINGS.unitPrices.b2b_leads),
         },
       };
     }

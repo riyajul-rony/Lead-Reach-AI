@@ -11,6 +11,7 @@ export type RawLead = {
   linkedinUrl?: string;
   address?: string;
   city?: string;
+  state?: string;
   country?: string;
   businessType?: string;
   rating?: number;

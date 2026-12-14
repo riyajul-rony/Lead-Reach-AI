@@ -789,6 +789,9 @@ model leads {
   email_status      EmailStatus?
   email_type        EmailType?
   email_source      String?
+  email_verification_status   String?
+  email_verification_provider String?
+  email_verified_at           DateTime?    @db.Timestamptz
   additional_emails String[]     @default([])
   phone             String?
   phone_raw     String?
@@ -826,6 +829,7 @@ model leads {
   @@unique([user_id, dedupe_key])
   @@index([user_id, search_id])
   @@index([user_id, email])
+  @@index([user_id, email_verification_status])
   @@index([user_id, status])
   @@index([user_id, collected_at(sort: Desc)])
 }

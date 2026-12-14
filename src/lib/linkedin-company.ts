@@ -211,6 +211,8 @@ export function resolveCompanyMetadataFromSource(item: any): ResolvedCompanyMeta
 
   const org = item.organization && typeof item.organization === "object" ? item.organization : undefined;
   const rawSize =
+    item.companySize ??
+    item.companySizeRange ??
     item.employees ??
     item.company_size ??
     item.size ??

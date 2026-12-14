@@ -22,7 +22,7 @@ describe("Apify Integration (Mocked Actor Runs)", () => {
       actors: {
         google_maps: "kaix/google-maps-places-scraper",
         meta_ads: "igolaizola/facebook-ad-library-scraper",
-        b2b_leads: "disarming_screw-owner/1-2-000-leads-apollo-scraper-replacement-b2b-b2c-leads",
+        b2b_leads: "pipelinelabs/lead-scraper-apollo-zoominfo-lusha",
       },
       limits: {
         maxLinesPerRun: 5,

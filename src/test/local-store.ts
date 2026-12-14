@@ -829,6 +829,9 @@ export const localDevStore = {
       collected_at: new Date().toISOString(),
       status: item.status || "new",
       email_source: item.email_source ?? null,
+      email_verification_status: item.email_verification_status ?? null,
+      email_verification_provider: item.email_verification_provider ?? null,
+      email_verified_at: item.email_verified_at ?? null,
       additional_emails: Array.isArray(item.additional_emails) ? item.additional_emails : [],
       ...item,
     };

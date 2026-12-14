@@ -254,6 +254,93 @@ export async function fetchDatasetItems<T = Record<string, any>>(
 }
 
 /**
+ * Runs an Apify actor synchronously via `POST /v2/actors/{actorSlug}/run-sync-get-dataset-items`
+ * with a generous timeout (default 120s) so cold starts do not time out prematurely.
+ */
+export async function runActorSyncGetDatasetItems<T = Record<string, any>>(
+  actorId: string,
+  input: Record<string, any>,
+  options: {
+    token?: string;
+    timeoutSecs?: number;
+    memoryMbytes?: number;
+    maxTotalChargeUsd?: number;
+    maxItems?: number;
+  } = {}
+): Promise<{ items: T[]; runId: string; chargeUsd?: number }> {
+  const token = (options.token || (await getApifyToken()) || "").trim();
+  if (!token) {
+    throw new Error(
+      "Service not configured: No active Apify API token found. Contact administrator."
+    );
+  }
+
+  const settings = await getApifySettings();
+  const timeoutSecs = Math.max(90, options.timeoutSecs ?? 120);
+  const memoryMbytes = options.memoryMbytes ?? 512;
+  const maxTotalChargeUsd = options.maxTotalChargeUsd ?? settings.limits.maxSpendUsd;
+  const actorSlug = actorId.includes("/") ? actorId.replace("/", "~") : actorId;
+
+  const qs = new URLSearchParams({
+    token,
+    timeout: String(timeoutSecs),
+    memory: String(memoryMbytes),
+    clean: "true",
+  });
+  if (Number.isFinite(maxTotalChargeUsd) && maxTotalChargeUsd > 0) {
+    qs.set("maxTotalChargeUsd", String(maxTotalChargeUsd));
+  }
+  if (options.maxItems && options.maxItems > 0) {
+    qs.set("maxItems", String(options.maxItems));
+  }
+
+  const endpoint = `https://api.apify.com/v2/actors/${encodeURIComponent(actorSlug)}/run-sync-get-dataset-items?${qs.toString()}`;
+
+  return await withRetry(async () => {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(input),
+      signal: AbortSignal.timeout((timeoutSecs + 15) * 1000),
+    });
+
+    if (!res.ok) {
+      let errMsg = `Apify API returned HTTP status ${res.status}.`;
+      try {
+        const errJson = await res.json();
+        if (errJson?.error?.message) {
+          errMsg = errJson.error.message;
+        }
+      } catch {}
+      const err: any = new Error(errMsg);
+      err.statusCode = res.status;
+      throw err;
+    }
+
+    const payload = await res.json();
+    if (!Array.isArray(payload)) {
+      const msg = (payload as any)?.error?.message || "Unexpected non-array dataset response from Apify";
+      throw new Error(msg);
+    }
+
+    const headerRunId =
+      res.headers.get("x-apify-run-id") ||
+      res.headers.get("apify-run-id") ||
+      `sync_${Date.now()}`;
+    const rawCharge = res.headers.get("x-apify-usage-total-usd");
+    const chargeUsd = rawCharge ? Number(rawCharge) : undefined;
+
+    return {
+      items: payload as T[],
+      runId: headerRunId,
+      chargeUsd: Number.isFinite(chargeUsd) ? chargeUsd : undefined,
+    };
+  });
+}
+
+/**
  * Records an entry into the apify_usage_logs table
  */
 export async function logApifyUsage(entry: {

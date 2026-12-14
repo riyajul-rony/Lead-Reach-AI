@@ -67,31 +67,73 @@ export function computeLeadDedupeKey(
 
 /**
  * Filters a list of raw leads against existing database dedupe keys
+ * (plus normalized email / LinkedIn profile URL for B2B person leads)
  * and removes internal duplicates within the current batch.
  */
 export function filterDuplicateLeads(
   userId: string,
   leads: RawLead[],
-  existingKeys: Set<string>
+  existingKeys: Set<string>,
+  options?: {
+    source?: string;
+    existingEmails?: Set<string>;
+    existingLinkedInUrls?: Set<string>;
+  }
 ): {
   uniqueLeads: Array<{ lead: RawLead; dedupeKey: string }>;
   duplicateCount: number;
 } {
   const seenKeys = new Set<string>(existingKeys);
+  const seenEmails = new Set<string>(options?.existingEmails || []);
+  const seenLinkedIn = new Set<string>(options?.existingLinkedInUrls || []);
   const uniqueLeads: Array<{ lead: RawLead; dedupeKey: string }> = [];
   let duplicateCount = 0;
 
+  const isLinkedIn = options?.source === "linkedin";
+
   for (const lead of leads) {
-    const dedupeKey = computeLeadDedupeKey(userId, lead.companyName, {
-      website: lead.website,
-      phone: lead.phoneE164 || lead.phoneRaw,
-      address: lead.address || lead.city,
-    });
+    const normEmail = typeof lead.email === "string" && lead.email.trim().includes("@")
+      ? lead.email.trim().toLowerCase()
+      : "";
+    const rawProfileUrl =
+      (typeof lead.extra?.linkedin_profile_url === "string" && lead.extra.linkedin_profile_url) ||
+      (typeof lead.linkedinUrl === "string" && lead.linkedinUrl.includes("/in/") ? lead.linkedinUrl : "");
+    const normProfile = rawProfileUrl
+      ? rawProfileUrl
+          .trim()
+          .toLowerCase()
+          .replace(/^https?:\/\/(www\.)?/, "https://www.")
+          .replace(/\/+$/, "")
+      : "";
+
+    if (isLinkedIn) {
+      if (normProfile && seenLinkedIn.has(normProfile)) {
+        duplicateCount++;
+        continue;
+      }
+      if (normEmail && seenEmails.has(normEmail)) {
+        duplicateCount++;
+        continue;
+      }
+    }
+
+    const dedupeKey = isLinkedIn && (normProfile || normEmail)
+      ? crypto
+          .createHash("sha256")
+          .update(`${userId.toLowerCase().trim()}:linkedin:${normProfile || normEmail}`)
+          .digest("hex")
+      : computeLeadDedupeKey(userId, lead.companyName, {
+          website: lead.website,
+          phone: lead.phoneE164 || lead.phoneRaw,
+          address: lead.address || lead.city,
+        });
 
     if (seenKeys.has(dedupeKey)) {
       duplicateCount++;
     } else {
       seenKeys.add(dedupeKey);
+      if (isLinkedIn && normProfile) seenLinkedIn.add(normProfile);
+      if (isLinkedIn && normEmail) seenEmails.add(normEmail);
       uniqueLeads.push({ lead, dedupeKey });
     }
   }
