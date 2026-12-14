@@ -1,6 +1,7 @@
 import { db } from "@/server/db";
 import { logger } from "@/server/logger";
 import { isGmailDailyLimitError } from "@/server/email/daily-capacity";
+import { holdScheduledRepliesForLeadEvent } from "@/server/email/scheduled-reply-hold";
 
 export const MIN_BOUNCE_PAUSE_SAMPLE_SIZE = 30;
 export const HARD_BOUNCE_PAUSE_RATE_THRESHOLD = 0.02; // Strictly > 2%
@@ -195,6 +196,13 @@ export async function recordHardBounceAndSuppress(params: {
       });
     }
   }
+
+  await holdScheduledRepliesForLeadEvent({
+    userId: params.userId,
+    email: cleanEmail,
+    recipientId: params.recipientId,
+    event: "bounced",
+  }).catch(() => null);
 
   if (params.accountId) {
     return evaluateAccountBouncePause(params.accountId, now);

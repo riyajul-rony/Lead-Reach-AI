@@ -14,6 +14,7 @@ import { logger } from "@/server/logger";
 import { dispatchRunningCampaigns, sendSingleRecipientEmail } from "@/server/email/sending-engine";
 import { dispatchDueFollowups, sendSingleRecipientFollowup } from "@/server/email/sequence-service";
 import { pollInboxesForReplies } from "@/server/worker/reply-poller";
+import { processDueScheduledReplies } from "@/server/worker/scheduled-reply-worker";
 import { trackUsageIncrement, resetOrArchiveOldUsageCounters } from "@/server/billing/usage-tracker";
 import { processSubscriptionLifecycles } from "@/server/billing/lifecycle";
 import { recordErrorLog } from "@/server/logging/error-logger";
@@ -354,9 +355,18 @@ export function startEmailDispatchWorker() {
       logger.info("Email dispatch worker tick starting");
       const result = await dispatchRunningCampaigns();
       const followupResult = await dispatchDueFollowups();
+      const scheduledRepliesResult = await processDueScheduledReplies().catch((err) => {
+        logger.error({ err }, "Scheduled inbox reply processing failed");
+        return null;
+      });
       const durationMs = Date.now() - startedAt;
       logger.info(
-        { initialDispatches: result, followupDispatches: followupResult, durationMs },
+        {
+          initialDispatches: result,
+          followupDispatches: followupResult,
+          scheduledReplies: scheduledRepliesResult,
+          durationMs,
+        },
         "Email dispatch tick completed"
       );
 

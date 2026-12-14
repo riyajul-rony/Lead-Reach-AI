@@ -25,6 +25,7 @@ import {
 } from "@/server/workspace/sending-control";
 import { getTrialExpiredUserIdsSet, getTrialStatus } from "@/server/billing/trial";
 import { formatFromHeader, resolveSenderFirstName } from "@/server/email/sender-identity";
+import { buildPreviewSnippet, sanitizeInboundEmailHtml } from "@/server/email/inbox-content";
 import {
   commitAccountDailyCapacity,
   ensureAccountRampStarted,
@@ -822,19 +823,28 @@ export async function sendSingleRecipientEmail(recipientId: string) {
     const messageId = transportResult.messageId;
     transportAcceptedMessageId = messageId;
 
+    const looksLikeUserHtml = /<(?:html|body|p|div|br|table|a|span)\b/i.test(finalBody);
+
     // 6. Record message in database
     await db.email_messages.create({
       data: {
         user_id: recipient.user_id,
         recipient_id: recipient.id,
+        lead_id: recipient.lead_id || null,
         email_account_id: account.id,
         variant_id: selectedVariantId,
         direction: "out",
         kind: currentStep === 0 ? "initial" : "followup",
         step_no: currentStep,
         message_id: messageId,
+        in_reply_to: inReplyToId || null,
+        references: inReplyToId || null,
+        from_email: account.from_email,
+        to_email: recipient.email,
         subject: finalSubject,
-        snippet: finalBody.slice(0, 150),
+        snippet: buildPreviewSnippet(plainTextBody || finalBody, 150) || finalBody.slice(0, 150),
+        body_text: plainTextBody || finalBody,
+        body_html: looksLikeUserHtml ? sanitizeInboundEmailHtml(finalBody) || null : null,
         status: "sent",
         sent_at: new Date(),
       },

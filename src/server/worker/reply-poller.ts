@@ -1,6 +1,5 @@
 import type { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
-import { convert as htmlToText } from "html-to-text";
 import { db } from "@/server/db";
 import { logger } from "@/server/logger";
 import { getDecryptedAccountCredentials, isImapErrorMessage } from "@/server/email/account-service";
@@ -15,6 +14,16 @@ import { classifyReplyIntent } from "@/server/ai/reply-classifier";
 import { detectDeterministicOptOut } from "@/server/email/opt-out-detector";
 import { handleIncomingWarmupEmail, isWarmupMessageHeaders } from "@/server/email/warmup-pool-service";
 import { recordHardBounceAndSuppress } from "@/server/email/deliverability-pause";
+import {
+  buildPreviewSnippet,
+  normalizeRfcMessageId,
+} from "@/server/email/inbox-content";
+import {
+  extractPlainTextFromMailparser,
+  extractReferencesHeader,
+  extractSanitizedHtmlFromMailparser,
+} from "@/server/email/imap-mailbox-sync";
+import { holdScheduledRepliesForLeadEvent } from "@/server/email/scheduled-reply-hold";
 
 export interface PollResult {
   checked: number;
@@ -77,49 +86,381 @@ export function isBounceMessage(fromAddress = "", subject = ""): boolean {
   );
 }
 
+function parseUidValidity(val: unknown): bigint | null {
+  if (typeof val === "bigint") return val >= BigInt(0) ? val : null;
+  if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
+    return BigInt(Math.trunc(val));
+  }
+  if (typeof val === "string" && /^\d+$/.test(val.trim())) {
+    return BigInt(val.trim());
+  }
+  return null;
+}
+
+function normalizeSubjectForMatch(subject = ""): string {
+  return subject.replace(/^(?:re|fwd|fw):\s*/gi, "").trim().toLowerCase();
+}
+
+export interface InboundWorkspaceMatchResult {
+  allowed: boolean;
+  matchedRecipient: any | null;
+  matchedLead: any | null;
+  ambiguousCampaign: boolean;
+  referencedMessageIds: string[];
+}
+
 /**
- * Records stop-on-reply FIRST, then safely runs AI reply categorization.
+ * Privacy & attribution resolver:
+ * 1. Allows storage ONLY if the message references one of our Message-IDs OR comes from an address
+ *    that is a lead or campaign recipient in that workspace. Never stores unrelated inbox mail.
+ * 2. Matches campaign unambiguously via In-Reply-To/References, single contacted campaign, or
+ *    unique subject match; never guesses when ambiguous.
+ */
+export async function matchInboundMessageToWorkspace(input: {
+  userId: string;
+  monitoredAccountIds: string[];
+  fromAddress: string;
+  subject: string;
+  refCandidates: string[];
+}): Promise<InboundWorkspaceMatchResult> {
+  const cleanFrom = input.fromAddress.toLowerCase().trim();
+  const { userId, monitoredAccountIds, refCandidates } = input;
+
+  let referencedOurMessage = false;
+  let matchedRecipient: any | null = null;
+  let ambiguousCampaign = false;
+
+  // Step 1: Exact Message-ID reference check (In-Reply-To / References)
+  if (refCandidates.length > 0) {
+    const [matchedMsgs, matchedThreadRecipients] = await Promise.all([
+      db.email_messages.findMany({
+        where: {
+          user_id: userId,
+          message_id: { in: refCandidates },
+        },
+      }),
+      db.campaign_recipients.findMany({
+        where: {
+          user_id: userId,
+          thread_message_id: { in: refCandidates },
+        },
+      }),
+    ]);
+
+    if ((matchedMsgs && matchedMsgs.length > 0) || (matchedThreadRecipients && matchedThreadRecipients.length > 0)) {
+      referencedOurMessage = true;
+    }
+
+    const recipientIds = new Set<string>();
+    const candidateRecipients: any[] = [];
+    for (const r of matchedThreadRecipients || []) {
+      if (r?.id && !recipientIds.has(r.id)) {
+        recipientIds.add(r.id);
+        candidateRecipients.push(r);
+      }
+    }
+    const missingIds = Array.from(
+      new Set(
+        (matchedMsgs || [])
+          .map((m: any) => m.recipient_id)
+          .filter((id: any): id is string => typeof id === "string" && !recipientIds.has(id))
+      )
+    );
+    if (missingIds.length > 0) {
+      const fetched = await db.campaign_recipients.findMany({
+        where: { id: { in: missingIds }, user_id: userId },
+      });
+      for (const r of fetched || []) {
+        if (r?.id && !recipientIds.has(r.id)) {
+          recipientIds.add(r.id);
+          candidateRecipients.push(r);
+        }
+      }
+    }
+
+    const distinctCampaignIds = new Set(
+      candidateRecipients.map((r: any) => r.campaign_id).filter(Boolean)
+    );
+    if (distinctCampaignIds.size === 1 && candidateRecipients.length > 0) {
+      matchedRecipient = candidateRecipients[0];
+    } else if (distinctCampaignIds.size > 1) {
+      ambiguousCampaign = true;
+    }
+  }
+
+  // Step 2: Check workspace leads and campaign_recipients by sender email
+  const [matchedLead, workspaceRecipients] = await Promise.all([
+    db.leads?.findFirst
+      ? db.leads
+          .findFirst({
+            where: {
+              user_id: userId,
+              OR: [
+                { email: { equals: cleanFrom, mode: "insensitive" } as any },
+                { additional_emails: { has: cleanFrom } },
+              ],
+            },
+          })
+          .catch(() => null)
+      : Promise.resolve(null),
+    db.campaign_recipients.findMany({
+      where: {
+        user_id: userId,
+        email: cleanFrom,
+      },
+    }),
+  ]);
+
+  const isKnownWorkspaceContact =
+    referencedOurMessage || Boolean(matchedLead) || (workspaceRecipients && workspaceRecipients.length > 0);
+
+  if (!isKnownWorkspaceContact) {
+    return {
+      allowed: false,
+      matchedRecipient: null,
+      matchedLead: null,
+      ambiguousCampaign: false,
+      referencedMessageIds: refCandidates,
+    };
+  }
+
+  // Step 3: If not yet attributed to a campaign, resolve ONLY if unambiguous (never guess!)
+  if (!matchedRecipient && !ambiguousCampaign && workspaceRecipients && workspaceRecipients.length > 0) {
+    const contactedRecipients = workspaceRecipients.filter(
+      (r: any) =>
+        Boolean(r.sent_at) ||
+        Boolean(r.last_sent_at) ||
+        Boolean(r.thread_message_id) ||
+        ["sent", "replied", "unsubscribed", "bounced"].includes(r.status)
+    );
+
+    const monitoredContacted = contactedRecipients.filter(
+      (r: any) => r.assigned_account_id && monitoredAccountIds.includes(r.assigned_account_id)
+    );
+
+    const pool = monitoredContacted.length > 0 ? monitoredContacted : contactedRecipients;
+    const distinctCampaigns = new Set(pool.map((r: any) => r.campaign_id).filter(Boolean));
+
+    if (distinctCampaigns.size === 1 && pool.length > 0) {
+      matchedRecipient = pool[0];
+    } else if (distinctCampaigns.size > 1) {
+      const cleanSubj = normalizeSubjectForMatch(input.subject);
+      if (cleanSubj.length > 3) {
+        const subjectMatches = pool.filter((r: any) => {
+          const gen = normalizeSubjectForMatch(r.generated_subject || "");
+          return gen.length > 3 && (gen === cleanSubj || gen.includes(cleanSubj) || cleanSubj.includes(gen));
+        });
+        const matchedCampaigns = new Set(subjectMatches.map((r: any) => r.campaign_id).filter(Boolean));
+        if (matchedCampaigns.size === 1 && subjectMatches.length > 0) {
+          matchedRecipient = subjectMatches[0];
+        } else {
+          ambiguousCampaign = true;
+        }
+      } else {
+        ambiguousCampaign = true;
+      }
+    }
+  }
+
+  return {
+    allowed: true,
+    matchedRecipient,
+    matchedLead: matchedLead || null,
+    ambiguousCampaign,
+    referencedMessageIds: refCandidates,
+  };
+}
+
+/**
+ * Stops ALL pending follow-ups to a lead address across the workspace,
+ * independent of whether the reply could be attributed to a single campaign.
+ */
+export async function stopAllPendingFollowupsForAddress(input: {
+  userId: string;
+  email: string;
+  recipientId?: string | null;
+  isOptOut: boolean;
+  now?: Date;
+}): Promise<{ stoppedCount: number }> {
+  const now = input.now ?? new Date();
+  const cleanEmail = input.email.toLowerCase().trim();
+  const newStatus = input.isOptOut ? "unsubscribed" : "replied";
+
+  const targetWhere: any = {
+    user_id: input.userId,
+    OR: [
+      { status: { in: ["queued", "sending", "sent", "failed", "needs_review"] } },
+      { next_followup_at: { not: null } },
+    ],
+  };
+
+  if (cleanEmail && input.recipientId) {
+    const [byEmail, byId] = await Promise.all([
+      db.campaign_recipients.findMany({
+        where: { ...targetWhere, email: cleanEmail },
+        select: { id: true, replied_at: true, status: true },
+      }),
+      db.campaign_recipients.findMany({
+        where: { ...targetWhere, id: input.recipientId },
+        select: { id: true, replied_at: true, status: true },
+      }),
+    ]);
+    const uniqueRows = new Map<string, any>();
+    for (const r of [...(byEmail || []), ...(byId || [])]) {
+      if (r?.id && r.status !== "bounced" && r.status !== "unsubscribed") {
+        uniqueRows.set(r.id, r);
+      }
+    }
+    let stoppedCount = 0;
+    for (const row of uniqueRows.values()) {
+      await db.campaign_recipients.update({
+        where: { id: row.id },
+        data: {
+          status: row.status === "replied" && !input.isOptOut ? "replied" : newStatus,
+          replied_at: row.replied_at || now,
+          next_followup_at: null,
+          ...(input.isOptOut ? { reply_category: "unsubscribe" } : {}),
+        },
+      });
+      stoppedCount++;
+    }
+    return { stoppedCount };
+  }
+
+  if (cleanEmail) {
+    const res = await db.campaign_recipients.updateMany({
+      where: {
+        user_id: input.userId,
+        email: cleanEmail,
+        status: { notIn: ["bounced", "unsubscribed", "replied"] },
+      },
+      data: {
+        status: newStatus,
+        replied_at: now,
+        next_followup_at: null,
+        ...(input.isOptOut ? { reply_category: "unsubscribe" } : {}),
+      },
+    });
+    const extraRes = await db.campaign_recipients.updateMany({
+      where: {
+        user_id: input.userId,
+        email: cleanEmail,
+        next_followup_at: { not: null },
+      },
+      data: {
+        next_followup_at: null,
+        ...(input.isOptOut ? { status: "unsubscribed", reply_category: "unsubscribe" } : {}),
+      },
+    });
+    return { stoppedCount: (res?.count ?? 0) + (extraRes?.count ?? 0) };
+  }
+
+  return { stoppedCount: 0 };
+}
+
+/**
+ * Records stop-on-reply FIRST, stores full message body/HTML/headers, holds any pending scheduled
+ * replies, and then safely runs AI reply categorization.
  * Any AI error/timeout leaves reply_category as 'uncategorized' without affecting stop-on-reply
  * and NEVER auto-adds leads to global suppressions based on an AI guess.
  */
 export async function recordHumanReplyAndClassify(input: {
-  recipient: { id: string; user_id: string; campaign_id: string; status: string; email?: string | null };
+  recipient?: { id: string; user_id: string; campaign_id: string; status: string; email?: string | null; lead_id?: string | null } | null;
+  userId?: string;
+  leadId?: string | null;
   accountId: string;
   messageId: string;
   inReplyTo?: string | null;
+  references?: string | null;
+  fromEmail?: string | null;
+  toEmail?: string | null;
   subject: string;
   bodyText: string;
+  bodyHtml?: string | null;
+  imapUid?: number | null;
   sentAt?: Date | string;
-}): Promise<{ recorded: boolean; category: string; optedOut?: boolean }> {
-  if (input.recipient.status === "replied" || input.recipient.status === "unsubscribed") {
+  allowSubsequentReply?: boolean;
+}): Promise<{ recorded: boolean; category: string; optedOut?: boolean; messageRecordId?: string }> {
+  const userId = input.recipient?.user_id || input.userId;
+  if (!userId) {
+    return { recorded: false, category: "uncategorized", optedOut: false };
+  }
+
+  if (
+    !input.allowSubsequentReply &&
+    input.recipient &&
+    (input.recipient.status === "replied" || input.recipient.status === "unsubscribed")
+  ) {
     return { recorded: false, category: "uncategorized", optedOut: false };
   }
 
   const optOutCheck = detectDeterministicOptOut(input.bodyText);
   const now = new Date();
+  let targetEmail = input.fromEmail?.toLowerCase().trim() || input.recipient?.email?.toLowerCase().trim() || "";
+  if (!targetEmail && input.recipient?.id) {
+    const recRow = await db.campaign_recipients
+      .findUnique({
+        where: { id: input.recipient.id },
+        select: { email: true },
+      })
+      .catch(() => null);
+    targetEmail = recRow?.email?.toLowerCase().trim() || "";
+  }
 
-  // 1. CRITICAL: Execute Stop-on-Reply BEFORE any AI or secondary call
-  await db.campaign_recipients.update({
-    where: { id: input.recipient.id },
-    data: {
-      status: optOutCheck.isOptOut ? "unsubscribed" : "replied",
-      replied_at: now,
-      next_followup_at: null, // Permanently stops followup sequence
-      reply_category: optOutCheck.isOptOut ? "unsubscribe" : "uncategorized",
-    },
-  });
+  // 1. CRITICAL: Execute Stop-on-Reply across the workspace BEFORE any AI or secondary call
+  if (input.recipient) {
+    if (input.recipient.status !== "replied" && input.recipient.status !== "unsubscribed") {
+      await db.campaign_recipients.update({
+        where: { id: input.recipient.id },
+        data: {
+          status: optOutCheck.isOptOut ? "unsubscribed" : "replied",
+          replied_at: now,
+          next_followup_at: null,
+          reply_category: optOutCheck.isOptOut ? "unsubscribe" : "uncategorized",
+        },
+      });
+    } else if (optOutCheck.isOptOut && input.recipient.status !== "unsubscribed") {
+      await db.campaign_recipients.update({
+        where: { id: input.recipient.id },
+        data: {
+          status: "unsubscribed",
+          next_followup_at: null,
+          reply_category: "unsubscribe",
+        },
+      });
+    }
+  }
+
+  if (targetEmail) {
+    await stopAllPendingFollowupsForAddress({
+      userId,
+      email: targetEmail,
+      recipientId: input.recipient?.id,
+      isOptOut: optOutCheck.isOptOut,
+      now,
+    });
+  }
+
+  const snippet = buildPreviewSnippet(input.bodyText, 150) || input.bodyText.slice(0, 150);
 
   const savedMessage = await db.email_messages.create({
     data: {
-      user_id: input.recipient.user_id,
-      recipient_id: input.recipient.id,
+      user_id: userId,
+      recipient_id: input.recipient?.id || null,
+      lead_id: input.leadId || input.recipient?.lead_id || null,
       email_account_id: input.accountId,
       direction: "in",
       kind: "reply",
       message_id: input.messageId,
       in_reply_to: input.inReplyTo || null,
+      references: input.references || null,
+      from_email: targetEmail || null,
+      to_email: input.toEmail?.toLowerCase().trim() || null,
       subject: input.subject,
-      snippet: input.bodyText.slice(0, 150),
+      snippet,
+      body_text: input.bodyText || null,
+      body_html: input.bodyHtml || null,
+      imap_uid: input.imapUid ?? null,
       status: "received",
       reply_category: optOutCheck.isOptOut ? "unsubscribe" : "uncategorized",
       reply_category_confidence: optOutCheck.isOptOut ? 1 : null,
@@ -128,41 +469,49 @@ export async function recordHumanReplyAndClassify(input: {
     },
   });
 
-  // 2. Conservative deterministic opt-out suppression (AI never auto-suppresses)
-  if (optOutCheck.isOptOut) {
-    let targetEmail = input.recipient.email?.toLowerCase().trim() || "";
-    if (!targetEmail) {
-      const recRow = await db.campaign_recipients.findUnique({
-        where: { id: input.recipient.id },
-        select: { email: true },
-      }).catch(() => null);
-      targetEmail = recRow?.email?.toLowerCase().trim() || "";
-    }
+  // 2. Hold any scheduled replies for this lead/recipient and notify the user
+  await holdScheduledRepliesForLeadEvent({
+    userId,
+    email: targetEmail || input.recipient?.email,
+    recipientId: input.recipient?.id,
+    event: optOutCheck.isOptOut ? "unsubscribed" : "replied",
+  }).catch(() => null);
 
+  // 3. Conservative deterministic opt-out suppression (AI never auto-suppresses)
+  if (optOutCheck.isOptOut) {
     if (targetEmail) {
-      const existingSup = await db.suppressions.findFirst({
-        where: { user_id: input.recipient.user_id, email: targetEmail },
-      }).catch(() => null);
+      const existingSup = await db.suppressions
+        .findFirst({
+          where: { user_id: userId, email: targetEmail },
+        })
+        .catch(() => null);
       if (!existingSup) {
-        await db.suppressions.create({
-          data: {
-            user_id: input.recipient.user_id,
-            email: targetEmail,
-            reason: "unsubscribed",
-            source_campaign_id: input.recipient.campaign_id,
-          },
-        }).catch(() => null);
+        await db.suppressions
+          .create({
+            data: {
+              user_id: userId,
+              email: targetEmail,
+              reason: "unsubscribed",
+              source_campaign_id: input.recipient?.campaign_id || undefined,
+            },
+          })
+          .catch(() => null);
       }
     }
 
-    return { recorded: true, category: "unsubscribe", optedOut: true };
+    return {
+      recorded: true,
+      category: "unsubscribe",
+      optedOut: true,
+      messageRecordId: savedMessage?.id,
+    };
   }
 
-  // 3. Non-blocking safe AI classification after stop-on-reply is persisted (never auto-suppresses)
+  // 4. Non-blocking safe AI classification after stop-on-reply is persisted (never auto-suppresses)
   let finalCategory = "uncategorized";
   try {
     const classification = await classifyReplyIntent({
-      userId: input.recipient.user_id,
+      userId,
       subject: input.subject,
       bodyText: input.bodyText,
     });
@@ -179,38 +528,26 @@ export async function recordHumanReplyAndClassify(input: {
           },
         });
       }
-      await db.campaign_recipients.update({
-        where: { id: input.recipient.id },
-        data: { reply_category: classification.category as any },
-      });
+      if (input.recipient?.id) {
+        await db.campaign_recipients.update({
+          where: { id: input.recipient.id },
+          data: { reply_category: classification.category as any },
+        });
+      }
     }
   } catch (aiErr: any) {
     logger.warn(
-      { recipientId: input.recipient.id, err: aiErr?.message },
+      { recipientId: input.recipient?.id, userId, err: aiErr?.message },
       "Post-reply AI categorization failed; reply kept as uncategorized"
     );
   }
 
-  return { recorded: true, category: finalCategory, optedOut: false };
-}
-
-function extractPlainTextFromParsed(parsed: any): string {
-  const rawText = typeof parsed?.text === "string" ? parsed.text.trim() : "";
-  if (rawText) return rawText;
-  const rawHtml = typeof parsed?.html === "string" ? parsed.html.trim() : "";
-  if (!rawHtml) return "";
-  try {
-    return htmlToText(rawHtml, {
-      wordwrap: false,
-      selectors: [
-        { selector: "img", format: "skip" },
-        { selector: "style", format: "skip" },
-        { selector: "script", format: "skip" },
-      ],
-    }).trim();
-  } catch {
-    return "";
-  }
+  return {
+    recorded: true,
+    category: finalCategory,
+    optedOut: false,
+    messageRecordId: savedMessage?.id,
+  };
 }
 
 function readHeaderString(headers: any, key: string): string {
@@ -235,7 +572,8 @@ function isLeadReachOutboundMessage(headers: any): boolean {
   return Boolean(
     readHeaderString(headers, "x-leadreachai-campaign-id") ||
       readHeaderString(headers, "x-leadreachai-recipient-id") ||
-      readHeaderString(headers, "x-leadreachai-test-send")
+      readHeaderString(headers, "x-leadreachai-test-send") ||
+      readHeaderString(headers, "x-leadreachai-inbox-reply")
   );
 }
 
@@ -276,7 +614,8 @@ function normalizeMessageIdCandidates(inputs: Array<unknown>): string[] {
 }
 
 /**
- * Polls a single IMAP inbox with strict per-account timeout, error listener, and cleanup.
+ * Polls a single IMAP inbox using UID cursor + UIDVALIDITY tracking, Message-ID dedupe,
+ * strict workspace privacy filtering, and full body/sanitized HTML storage.
  */
 async function pollSingleInboxAccount(
   account: any,
@@ -369,25 +708,100 @@ async function pollSingleInboxAccount(
           }
         } catch {}
 
-        try {
-          // Fetch last 25 messages
-          const status = await client.status("INBOX", { messages: true });
-          const totalMsgs = status && typeof status === "object" && status.messages ? status.messages : 0;
-          if (totalMsgs > 0) {
-            const fetchRange = `${Math.max(1, totalMsgs - 24)}:*`;
+        let newLastUid: number | null =
+          typeof account.last_imap_uid === "number" && account.last_imap_uid > 0
+            ? account.last_imap_uid
+            : null;
+        let resolvedUidValidity: bigint | null = parseUidValidity(account.last_imap_uidvalidity);
 
-            for await (const message of client.fetch(fetchRange, { envelope: true, source: true, uid: true })) {
+        try {
+          const status = await client.status("INBOX", {
+            messages: true,
+            uidValidity: true,
+            uidNext: true,
+          });
+          const mailboxMeta = (client as any).mailbox || {};
+          const totalMsgs =
+            status && typeof status === "object" && typeof status.messages === "number"
+              ? status.messages
+              : typeof mailboxMeta.exists === "number"
+              ? mailboxMeta.exists
+              : 0;
+          const currentUidValidity = parseUidValidity(status?.uidValidity ?? mailboxMeta.uidValidity);
+          const uidNextRaw = status?.uidNext ?? mailboxMeta.uidNext;
+          const uidNext =
+            typeof uidNextRaw === "number" && Number.isFinite(uidNextRaw) && uidNextRaw > 0
+              ? uidNextRaw
+              : null;
+
+          const storedUidValidity = parseUidValidity(account.last_imap_uidvalidity);
+          const uidValidityChanged =
+            currentUidValidity !== null &&
+            storedUidValidity !== null &&
+            currentUidValidity !== storedUidValidity;
+
+          if (currentUidValidity !== null) {
+            resolvedUidValidity = currentUidValidity;
+          }
+
+          if (uidValidityChanged) {
+            logger.info(
+              {
+                accountId: account.id,
+                previousUidValidity: storedUidValidity?.toString(),
+                newUidValidity: currentUidValidity?.toString(),
+              },
+              "IMAP UIDVALIDITY changed; resetting UID cursor and relying on Message-ID dedupe"
+            );
+          }
+
+          const effectiveLastUid =
+            !uidValidityChanged && typeof account.last_imap_uid === "number" && account.last_imap_uid > 0
+              ? account.last_imap_uid
+              : null;
+
+          let maxUidSeen = effectiveLastUid ?? 0;
+
+          const hasNothingNewByUidNext =
+            effectiveLastUid !== null && uidNext !== null && uidNext <= effectiveLastUid + 1;
+
+          let fetchIterable: AsyncIterable<any> | null = null;
+          if (!hasNothingNewByUidNext) {
+            if (effectiveLastUid !== null) {
+              fetchIterable = client.fetch(
+                `${effectiveLastUid + 1}:*`,
+                { envelope: true, source: true, uid: true },
+                { uid: true }
+              );
+            } else if (totalMsgs > 0) {
+              const initialRange = `${Math.max(1, totalMsgs - 99)}:*`;
+              fetchIterable = client.fetch(initialRange, { envelope: true, source: true, uid: true });
+            }
+          }
+
+          if (fetchIterable) {
+            for await (const message of fetchIterable) {
+              if (typeof message?.uid === "number" && Number.isFinite(message.uid)) {
+                if (message.uid > maxUidSeen) {
+                  maxUidSeen = message.uid;
+                }
+                if (effectiveLastUid !== null && message.uid <= effectiveLastUid) {
+                  continue;
+                }
+              }
+
               try {
                 const envelope = message.envelope;
                 if (!envelope || !message.source) continue;
 
                 const fromAddress = envelope.from?.[0]?.address?.toLowerCase().trim() || "";
+                const toAddress = envelope.to?.[0]?.address?.toLowerCase().trim() || account.from_email;
                 const inReplyTo = (envelope.inReplyTo || "").trim();
                 const subject = envelope.subject || "";
 
                 if (!fromAddress) continue;
 
-                // 0. Intercept Self Warm-up Pool messages BEFORE bounce or campaign lead matching
+                // 0. Intercept Self Warm-up Pool messages BEFORE bounce or workspace lead matching
                 const sourcePeek = Buffer.isBuffer(message.source)
                   ? message.source.subarray(0, 8192).toString("utf8").toLowerCase()
                   : String(message.source).slice(0, 8192).toLowerCase();
@@ -425,15 +839,16 @@ async function pollSingleInboxAccount(
                   }
                 }
 
-                // 1. Check for Bounce (mailer-daemon / postmaster)
+                // 1. Check for Bounce (mailer-daemon / postmaster) affecting known recipients in this workspace
                 if (isBounceMessage(fromAddress, subject)) {
                   const parsed = await (simpleParser as any)(message.source);
-                  const bounceBody = extractPlainTextFromParsed(parsed);
+                  const bounceBody = extractPlainTextFromMailparser(parsed);
                   const emailMatch = bounceBody.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
                   if (emailMatch) {
                     const bouncedEmail = emailMatch[0].toLowerCase();
                     const rec = await db.campaign_recipients.findFirst({
                       where: {
+                        user_id: account.user_id,
                         email: bouncedEmail,
                         assigned_account_id: { in: monitoredAccountIds },
                       },
@@ -454,19 +869,20 @@ async function pollSingleInboxAccount(
                   continue;
                 }
 
-                // 2. Parse message & skip our own outbound campaign dispatches or already-recorded messages
+                // 2. Parse message & skip our own outbound campaign/inbox dispatches or already-recorded messages
                 const parsed = await (simpleParser as any)(message.source);
                 if (isLeadReachOutboundMessage(parsed.headers)) {
                   continue;
                 }
 
-                const resolvedMessageId = (
+                const rawMsgId = (
                   envelope.messageId ||
                   parsed.messageId ||
                   readHeaderString(parsed.headers, "message-id") ||
                   ""
                 ).trim();
-                const messageIdCandidates = normalizeMessageIdCandidates([resolvedMessageId]);
+                const resolvedMessageId = normalizeRfcMessageId(rawMsgId) || rawMsgId;
+                const messageIdCandidates = normalizeMessageIdCandidates([resolvedMessageId, rawMsgId]);
                 if (messageIdCandidates.length > 0) {
                   const existingMessage = await db.email_messages.findFirst({
                     where: {
@@ -481,14 +897,14 @@ async function pollSingleInboxAccount(
                 }
 
                 const resolvedInReplyTo =
+                  normalizeRfcMessageId(
+                    inReplyTo ||
+                      (typeof parsed.inReplyTo === "string" ? parsed.inReplyTo.trim() : "") ||
+                      readHeaderString(parsed.headers, "in-reply-to")
+                  ) ||
                   inReplyTo ||
-                  (typeof parsed.inReplyTo === "string" ? parsed.inReplyTo.trim() : "") ||
                   readHeaderString(parsed.headers, "in-reply-to");
-                const bodyText = extractPlainTextFromParsed(parsed);
 
-                // 3. Match against campaign recipients:
-                // Priority 1: exact Message-ID (In-Reply-To / References) across this user's campaigns
-                let matchingRecipient: any = null;
                 const refCandidates = normalizeMessageIdCandidates([
                   resolvedInReplyTo,
                   parsed.references,
@@ -496,123 +912,103 @@ async function pollSingleInboxAccount(
                   readHeaderString(parsed.headers, "references"),
                 ]);
 
-                if (refCandidates.length > 0) {
-                  matchingRecipient = await db.campaign_recipients.findFirst({
-                    where: {
-                      thread_message_id: { in: refCandidates },
+                // 3. Privacy gate & strict campaign attribution (never stores unrelated inbox mail, never guesses)
+                const match = await matchInboundMessageToWorkspace({
+                  userId: account.user_id,
+                  monitoredAccountIds,
+                  fromAddress,
+                  subject,
+                  refCandidates,
+                });
+
+                if (!match.allowed) {
+                  continue;
+                }
+
+                const bodyText = extractPlainTextFromMailparser(parsed);
+                const bodyHtml = extractSanitizedHtmlFromMailparser(parsed);
+                const referencesHeader = extractReferencesHeader(parsed);
+                const snippet = buildPreviewSnippet(bodyText, 150) || bodyText.slice(0, 150);
+                const finalMsgId =
+                  resolvedMessageId ||
+                  `<imap-${account.id}-${message.uid || Date.now()}@leadreach.local>`;
+
+                // 4. Out-of-office auto-reply (stores full body if known contact, preserves followups)
+                if (isAutoReplyMessage(subject, bodyText)) {
+                  await db.email_messages.create({
+                    data: {
                       user_id: account.user_id,
-                    },
-                  });
-
-                  if (!matchingRecipient) {
-                    const matchedOutMsg = await db.email_messages.findFirst({
-                      where: {
-                        user_id: account.user_id,
-                        direction: "out",
-                        message_id: { in: refCandidates },
-                      },
-                      select: { recipient_id: true },
-                    });
-                    if (matchedOutMsg?.recipient_id) {
-                      matchingRecipient = await db.campaign_recipients.findFirst({
-                        where: {
-                          id: matchedOutMsg.recipient_id,
-                          user_id: account.user_id,
-                        },
-                      });
-                    }
-                  }
-                }
-
-                // Priority 2: fromAddress belonging to monitored senders
-                if (!matchingRecipient) {
-                  matchingRecipient = await db.campaign_recipients.findFirst({
-                    where: {
-                      email: fromAddress,
-                      assigned_account_id: { in: monitoredAccountIds },
-                    },
-                    orderBy: { last_sent_at: "desc" },
-                  });
-                }
-
-                // Priority 3: subject match on recent dispatches
-                if (!matchingRecipient && subject) {
-                  const cleanSubj = subject.replace(/^(re|fwd|fw):\s*/i, "").trim().toLowerCase();
-                  if (cleanSubj.length > 3) {
-                    const candidates = await db.campaign_recipients.findMany({
-                      where: {
-                        email: fromAddress,
-                        user_id: account.user_id,
-                      },
-                      orderBy: { last_sent_at: "desc" },
-                      take: 5,
-                    });
-                    matchingRecipient =
-                      candidates.find((c: any) => {
-                        const gen = (c.generated_subject || "").toLowerCase().trim();
-                        return gen && (gen.includes(cleanSubj) || cleanSubj.includes(gen));
-                      }) || candidates[0];
-                  }
-                }
-
-                if (matchingRecipient) {
-                  // Check if this is an automated Out of Office reply
-                  if (isAutoReplyMessage(subject, bodyText)) {
-                    await db.email_messages.create({
-                      data: {
-                        user_id: matchingRecipient.user_id,
-                        recipient_id: matchingRecipient.id,
-                        email_account_id: account.id,
-                        direction: "in",
-                        kind: "auto_reply",
-                        message_id: resolvedMessageId || `autoreply_${Date.now()}`,
-                        in_reply_to: resolvedInReplyTo || null,
-                        subject,
-                        snippet: bodyText.slice(0, 150),
-                        status: "received",
-                        reply_category: "out_of_office",
-                        reply_category_source: "rule",
-                        sent_at: envelope.date || parsed.date || new Date(),
-                      },
-                    });
-                    autoRepliesFound++;
-                    logger.info(
-                      { email: fromAddress, campaignId: matchingRecipient.campaign_id },
-                      "Detected out-of-office auto-reply, followups maintained"
-                    );
-                    continue;
-                  }
-
-                  // 4. Genuine human reply: STOP-ON-REPLY GUARANTEE + safe AI classification
-                  if (matchingRecipient.status !== "replied") {
-                    const handled = await recordHumanReplyAndClassify({
-                      recipient: matchingRecipient,
-                      accountId: account.id,
-                      messageId: resolvedMessageId || `reply_${Date.now()}`,
-                      inReplyTo: resolvedInReplyTo,
+                      recipient_id: match.matchedRecipient?.id || null,
+                      lead_id: match.matchedRecipient?.lead_id || match.matchedLead?.id || null,
+                      email_account_id: account.id,
+                      direction: "in",
+                      kind: "auto_reply",
+                      message_id: finalMsgId,
+                      in_reply_to: resolvedInReplyTo || null,
+                      references: referencesHeader,
+                      from_email: fromAddress,
+                      to_email: toAddress,
                       subject,
-                      bodyText,
-                      sentAt: envelope.date || parsed.date || new Date(),
-                    });
+                      snippet,
+                      body_text: bodyText || null,
+                      body_html: bodyHtml,
+                      imap_uid: typeof message.uid === "number" ? message.uid : null,
+                      status: "received",
+                      reply_category: "out_of_office",
+                      reply_category_source: "rule",
+                      sent_at: envelope.date || parsed.date || new Date(),
+                    },
+                  });
+                  autoRepliesFound++;
+                  logger.info(
+                    { email: fromAddress, campaignId: match.matchedRecipient?.campaign_id ?? null },
+                    "Detected out-of-office auto-reply, followups maintained"
+                  );
+                  continue;
+                }
 
-                    if (handled.recorded) {
-                      repliesFound++;
-                      logger.info(
-                        {
-                          email: fromAddress,
-                          campaignId: matchingRecipient.campaign_id,
-                          accountId: account.id,
-                          category: handled.category,
-                        },
-                        "Detected human reply from recipient, stop-on-reply activated"
-                      );
-                    }
-                  }
+                // 5. Genuine human reply: STOP-ON-REPLY across workspace (even if campaign is unmatched/ambiguous)
+                const handled = await recordHumanReplyAndClassify({
+                  recipient: match.matchedRecipient,
+                  userId: account.user_id,
+                  leadId: match.matchedRecipient?.lead_id || match.matchedLead?.id || null,
+                  accountId: account.id,
+                  messageId: finalMsgId,
+                  inReplyTo: resolvedInReplyTo,
+                  references: referencesHeader,
+                  fromEmail: fromAddress,
+                  toEmail: toAddress,
+                  subject,
+                  bodyText,
+                  bodyHtml,
+                  imapUid: typeof message.uid === "number" ? message.uid : null,
+                  sentAt: envelope.date || parsed.date || new Date(),
+                  allowSubsequentReply: true,
+                });
+
+                if (handled.recorded) {
+                  repliesFound++;
+                  logger.info(
+                    {
+                      email: fromAddress,
+                      campaignId: match.matchedRecipient?.campaign_id ?? null,
+                      ambiguousCampaign: match.ambiguousCampaign,
+                      accountId: account.id,
+                      category: handled.category,
+                    },
+                    "Detected human reply from workspace lead/recipient, stop-on-reply executed"
+                  );
                 }
               } catch {
                 // Ignore single message parse error
               }
             }
+          }
+
+          if (maxUidSeen > 0) {
+            newLastUid = maxUidSeen;
+          } else if (totalMsgs === 0 && uidNext && uidNext > 1) {
+            newLastUid = uidNext - 1;
           }
         } finally {
           try {
@@ -629,6 +1025,8 @@ async function pollSingleInboxAccount(
           where: { id: account.id },
           data: {
             last_polled_at: pollSucceededAt,
+            ...(newLastUid !== null ? { last_imap_uid: newLastUid } : {}),
+            ...(resolvedUidValidity !== null ? { last_imap_uidvalidity: resolvedUidValidity } : {}),
             imap_check_status: "ok",
             imap_checked_at: pollSucceededAt,
             imap_check_error: null,
