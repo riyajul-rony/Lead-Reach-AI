@@ -1560,13 +1560,16 @@ class LocalDevMockDb {
       }
       return items;
     },
-    findFirst: async ({ where }: any = {}) => {
-      return localDevStore.findWarmupLog((w: any) => {
+    findFirst: async ({ where, orderBy }: any = {}) => {
+      let items = localDevStore.getWarmupLogs((w: any) => {
         if (where?.id && w.id !== where.id) return false;
         if (where?.user_id && w.user_id !== where.user_id) return false;
         if (where?.from_account_id && w.from_account_id !== where.from_account_id) return false;
         if (where?.to_account_id && w.to_account_id !== where.to_account_id) return false;
-        if (where?.status && w.status !== where.status) return false;
+        if (where?.status) {
+          if (Array.isArray(where.status?.in) && !where.status.in.includes(w.status)) return false;
+          if (typeof where.status === "string" && w.status !== where.status) return false;
+        }
         if (where?.message_id) {
           if (Array.isArray(where.message_id?.in) && !where.message_id.in.includes(w.message_id)) return false;
           if (typeof where.message_id === "string" && w.message_id !== where.message_id) return false;
@@ -1582,6 +1585,12 @@ class LocalDevMockDb {
         }
         return true;
       });
+      if (orderBy?.sent_at === "desc") {
+        items = items.sort(
+          (a, b) => new Date(b.sent_at || b.created_at).getTime() - new Date(a.sent_at || a.created_at).getTime()
+        );
+      }
+      return items[0] ?? null;
     },
     create: async ({ data }: any) => localDevStore.saveWarmupLog(data),
     update: async ({ where, data }: any) => {

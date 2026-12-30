@@ -131,11 +131,14 @@ export interface SelfWarmupTickResult {
 export const WARMUP_ACCOUNT_SELECT = {
   id: true,
   user_id: true,
+  status: true,
   provider: true,
   from_name: true,
   from_email: true,
   hourly_limit: true,
   daily_limit: true,
+  gap_seconds: true,
+  min_gap_seconds: true,
   warmup_enabled: true,
   warmup_day: true,
   warmup_start_limit: true,
@@ -231,6 +234,28 @@ export async function runSelfWarmupTick(
       if (sentToday >= Math.min(dailyCap, maxCombined50) || sentLastHour >= hourlyCap) {
         throttled++;
         continue;
+      }
+
+      const minGapSec = Math.max(
+        30,
+        Number(fromAccount.min_gap_seconds || fromAccount.gap_seconds || 120)
+      );
+      if (db.warmup_logs?.findFirst) {
+        const lastWarmup = await db.warmup_logs.findFirst({
+          where: {
+            from_account_id: fromAccount.id,
+            status: { in: ["sent", "replied"] },
+          },
+          orderBy: { sent_at: "desc" },
+          select: { sent_at: true },
+        });
+        if (lastWarmup?.sent_at) {
+          const elapsedMs = now.getTime() - new Date(lastWarmup.sent_at).getTime();
+          if (elapsedMs >= 0 && elapsedMs < minGapSec * 1000) {
+            throttled++;
+            continue;
+          }
+        }
       }
 
       const capReservation = await reserveAccountDailyCapacity(fromAccount, now);

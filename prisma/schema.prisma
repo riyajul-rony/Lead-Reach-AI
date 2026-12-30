@@ -565,6 +565,7 @@ model email_accounts {
   imap_check_status          String?
   imap_checked_at            DateTime?          @db.Timestamptz
   imap_check_error           String?
+  consecutive_imap_failures  Int                @default(0)
   next_allowed_at            DateTime?          @db.Timestamptz
   account_type               String?
   workspace_tier             String?

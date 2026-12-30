@@ -247,7 +247,19 @@ describe("Phase 6: Compliance, Unsubscribe & Reply Detection", () => {
       // Seed a previous IMAP error on the healthy account to confirm recovery clears it
       await db.email_accounts.update({
         where: { id: healthyAcc.id },
-        data: { last_error: "IMAP poll error (ECONNRESET) at 2026-11-30T00:00:00.000Z: Old reset" },
+        data: {
+          last_error: "IMAP poll error (ECONNRESET) at 2026-11-30T00:00:00.000Z: Old reset",
+          consecutive_imap_failures: 2,
+        },
+      });
+      // Seed 2 prior consecutive transient failures so this poll crosses the threshold of 3
+      await db.email_accounts.update({
+        where: { id: errorAcc.id },
+        data: { consecutive_imap_failures: 2 },
+      });
+      await db.email_accounts.update({
+        where: { id: hangAcc.id },
+        data: { consecutive_imap_failures: 2 },
       });
 
       const closeSpies: Record<string, ReturnType<typeof vi.fn>> = {};
@@ -300,6 +312,7 @@ describe("Phase 6: Compliance, Unsubscribe & Reply Detection", () => {
       expect(healthyAfter?.imap_check_status).toBe("ok");
       expect(healthyAfter?.imap_checked_at).toBeTruthy();
       expect(healthyAfter?.imap_check_error).toBeNull();
+      expect(healthyAfter?.consecutive_imap_failures).toBe(0);
       expect(logoutSpies[healthyAcc.id]).toHaveBeenCalled();
 
       // Error-emitting account did not crash, recorded ETIMEOUT + timestamp, kept active for SMTP, closed socket
@@ -345,5 +358,137 @@ describe("Phase 6: Compliance, Unsubscribe & Reply Detection", () => {
       expect(uiCap.badgeLabel).toContain("ETIMEDOUT");
       expect(uiCap.tooltipContent).toContain("ETIMEDOUT");
     });
+  });
+
+  it("retries once on NoConnection with a fresh client, escalates only after 3 consecutive transient failures, and clears on success", async () => {
+    const userId = `u-imap-retry-${Date.now()}`;
+    const retryAcc = await createEmailAccount(userId, {
+      label: "Retry Account",
+      from_email: `retry-${Date.now()}@example.com`,
+      smtp_host: "smtp.example.com",
+      smtp_port: 587,
+      smtp_username: "retry@example.com",
+      smtp_password: "secret",
+      imap_host: "imap.example.com",
+      imap_port: 993,
+    });
+    const authFailAcc = await createEmailAccount(userId, {
+      label: "Auth Fail Account",
+      from_email: `auth-${Date.now()}@example.com`,
+      smtp_host: "smtp.example.com",
+      smtp_port: 587,
+      smtp_username: "auth@example.com",
+      smtp_password: "secret",
+      imap_host: "imap.example.com",
+      imap_port: 993,
+    });
+
+    const attemptsByAcc: Record<string, number> = {};
+    const now = new Date("2026-12-30T16:45:00.000Z");
+
+    // Pass 1: retryAcc hits NoConnection on attempt 1, succeeds on attempt 2; authFailAcc hits EAUTH immediately
+    await pollInboxesForReplies({
+      perAccountTimeoutMs: 500,
+      concurrency: 1,
+      now,
+      createClient: ({ accountId }) => {
+        attemptsByAcc[accountId] = (attemptsByAcc[accountId] || 0) + 1;
+        const emitter = new EventEmitter() as any;
+        emitter.close = vi.fn();
+        emitter.logout = vi.fn(async () => {});
+
+        if (accountId === retryAcc.id) {
+          if (attemptsByAcc[accountId] === 1) {
+            emitter.connect = vi.fn(async () => {
+              throw Object.assign(new Error("Connection not available"), { code: "NoConnection" });
+            });
+          } else {
+            emitter.connect = vi.fn(async () => {});
+            emitter.getMailboxLock = vi.fn(async () => ({ release: vi.fn() }));
+            emitter.status = vi.fn(async () => ({ messages: 0 }));
+          }
+        } else if (accountId === authFailAcc.id) {
+          emitter.connect = vi.fn(async () => {
+            throw Object.assign(new Error("Invalid credentials"), { code: "EAUTH" });
+          });
+        } else {
+          emitter.connect = vi.fn(async () => {});
+          emitter.getMailboxLock = vi.fn(async () => ({ release: vi.fn() }));
+          emitter.status = vi.fn(async () => ({ messages: 0 }));
+        }
+        return emitter;
+      },
+    });
+
+    expect(attemptsByAcc[retryAcc.id]).toBe(2);
+    const retryAfterPass1 = await db.email_accounts.findUnique({ where: { id: retryAcc.id } });
+    expect(retryAfterPass1?.imap_check_status).toBe("ok");
+    expect(retryAfterPass1?.consecutive_imap_failures).toBe(0);
+    expect(retryAfterPass1?.last_error).toBeNull();
+
+    // EAUTH escalates immediately on failure 1
+    const authAfterPass1 = await db.email_accounts.findUnique({ where: { id: authFailAcc.id } });
+    expect(authAfterPass1?.status).toBe("needs_attention");
+    expect(authAfterPass1?.imap_check_status).toBe("error");
+    expect(authAfterPass1?.consecutive_imap_failures).toBe(1);
+
+    // Pass 2 & 3: persistent NoConnection (both attempts fail each poll)
+    const runFailingPoll = () =>
+      pollInboxesForReplies({
+        perAccountTimeoutMs: 500,
+        concurrency: 1,
+        now,
+        createClient: () => {
+          const emitter = new EventEmitter() as any;
+          emitter.close = vi.fn();
+          emitter.logout = vi.fn(async () => {});
+          emitter.connect = vi.fn(async () => {
+            throw Object.assign(new Error("Connection not available"), { code: "NoConnection" });
+          });
+          return emitter;
+        },
+      });
+
+    // Failure 1 -> still not red
+    await runFailingPoll();
+    let acc = await db.email_accounts.findUnique({ where: { id: retryAcc.id } });
+    expect(acc?.consecutive_imap_failures).toBe(1);
+    expect(acc?.imap_check_status).toBe("ok");
+    expect(acc?.last_error).toBeNull();
+
+    // Failure 2 -> still not red
+    await runFailingPoll();
+    acc = await db.email_accounts.findUnique({ where: { id: retryAcc.id } });
+    expect(acc?.consecutive_imap_failures).toBe(2);
+    expect(acc?.imap_check_status).toBe("ok");
+    expect(acc?.last_error).toBeNull();
+
+    // Failure 3 -> escalates to error
+    await runFailingPoll();
+    acc = await db.email_accounts.findUnique({ where: { id: retryAcc.id } });
+    expect(acc?.consecutive_imap_failures).toBe(3);
+    expect(acc?.imap_check_status).toBe("error");
+    expect(acc?.last_error).toContain("NoConnection");
+
+    // Subsequent successful poll -> clears error & resets counter
+    await pollInboxesForReplies({
+      perAccountTimeoutMs: 500,
+      concurrency: 1,
+      now,
+      createClient: () => {
+        const emitter = new EventEmitter() as any;
+        emitter.close = vi.fn();
+        emitter.logout = vi.fn(async () => {});
+        emitter.connect = vi.fn(async () => {});
+        emitter.getMailboxLock = vi.fn(async () => ({ release: vi.fn() }));
+        emitter.status = vi.fn(async () => ({ messages: 0 }));
+        return emitter;
+      },
+    });
+    acc = await db.email_accounts.findUnique({ where: { id: retryAcc.id } });
+    expect(acc?.consecutive_imap_failures).toBe(0);
+    expect(acc?.imap_check_status).toBe("ok");
+    expect(acc?.imap_check_error).toBeNull();
+    expect(acc?.last_error).toBeNull();
   });
 });

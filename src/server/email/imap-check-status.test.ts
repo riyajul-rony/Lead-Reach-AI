@@ -330,4 +330,48 @@ describe("Prompt 16: Real IMAP Reply-Detection Check Status & Poller Status", ()
     expect(runningStatus.connectedInboxesCount).toBe(2);
     expect(runningStatus.lastPolledAt).toBe("2026-12-03T11:56:00.000Z");
   });
+
+  it("serializes BigInt last_imap_uidvalidity safely without losing precision when toggling warm-up OFF", async () => {
+    const userId = await seedUser();
+    const bigUidValidity = BigInt("900719925474099312345");
+    const acc = await db.email_accounts.create({
+      data: {
+        user_id: userId,
+        provider: "smtp",
+        label: "BigInt Warmup Account",
+        from_email: `bigint-${seq}@example.com`,
+        smtp_host: "smtp.example.com",
+        smtp_port: 465,
+        smtp_security: "ssl",
+        smtp_username: `bigint-${seq}@example.com`,
+        smtp_password_enc: encrypt("secret"),
+        imap_host: "imap.example.com",
+        imap_port: 993,
+        imap_security: "ssl",
+        imap_username: `bigint-${seq}@example.com`,
+        imap_password_enc: encrypt("secret"),
+        warmup_enabled: true,
+        last_imap_uidvalidity: bigUidValidity,
+        status: "active",
+      },
+    });
+
+    const sanitized = sanitizeAccount(acc);
+    expect(sanitized.last_imap_uidvalidity).toBe("900719925474099312345");
+    expect(() => JSON.stringify(sanitized)).not.toThrow();
+
+    mockSession.mockResolvedValue({
+      user: { id: userId, email: `bigint-${seq}@example.com`, name: "BigInt User" },
+    });
+    const req = new NextRequest(`http://localhost/api/v1/email-accounts/${acc.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ warmup_enabled: false }),
+    });
+    const res = await AccountByIdRoute.PATCH(req, { params: Promise.resolve({ id: acc.id }) });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.data.warmup_enabled).toBe(false);
+    expect(json.data.last_imap_uidvalidity).toBe("900719925474099312345");
+  });
 });
