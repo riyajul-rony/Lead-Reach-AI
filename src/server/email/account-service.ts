@@ -205,6 +205,7 @@ export function buildImapCheckUpdate(
   imap_check_status: "ok" | "error";
   imap_checked_at: Date;
   imap_check_error: string | null;
+  consecutive_imap_failures?: number;
   last_error?: string | null;
 } {
   const checkedAt = result.checkedAt ?? new Date();
@@ -216,6 +217,7 @@ export function buildImapCheckUpdate(
       imap_check_status: "ok",
       imap_checked_at: checkedAt,
       imap_check_error: null,
+      consecutive_imap_failures: 0,
       ...(shouldClearLastError ? { last_error: null } : {}),
     };
   }
@@ -1013,6 +1015,12 @@ export function sanitizeAccount(acc: any) {
   const needsReconnect = isLegacyOAuthMailbox(acc);
   return {
     ...rest,
+    last_imap_uidvalidity:
+      rest.last_imap_uidvalidity === null || rest.last_imap_uidvalidity === undefined
+        ? null
+        : typeof rest.last_imap_uidvalidity === "bigint"
+          ? rest.last_imap_uidvalidity.toString()
+          : String(rest.last_imap_uidvalidity),
     last_polled_at: rest.last_polled_at ?? null,
     last_error: rest.last_error ?? null,
     imap_check_status: rest.imap_check_status ?? null,

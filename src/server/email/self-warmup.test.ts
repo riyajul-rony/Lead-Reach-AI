@@ -277,6 +277,9 @@ describe("Phase 3 Step 5: Self Warm-up Pool", () => {
     expect(WARMUP_ACCOUNT_SELECT.account_type).toBe(true);
     expect(WARMUP_ACCOUNT_SELECT.workspace_tier).toBe(true);
     expect(WARMUP_ACCOUNT_SELECT.detected_age_days).toBe(true);
+    expect(WARMUP_ACCOUNT_SELECT.status).toBe(true);
+    expect(WARMUP_ACCOUNT_SELECT.gap_seconds).toBe(true);
+    expect(WARMUP_ACCOUNT_SELECT.min_gap_seconds).toBe(true);
     expect(WARMUP_ACCOUNT_SELECT.ramp_started_at).toBe(true);
     expect(WARMUP_ACCOUNT_SELECT.healthy_weeks_completed).toBe(true);
     expect(WARMUP_ACCOUNT_SELECT.user_daily_limit).toBe(true);
@@ -444,5 +447,65 @@ describe("Phase 3 Step 5: Self Warm-up Pool", () => {
     );
     expect(txOffRes).toEqual({ handled: true, replied: false, reason: "sender_warmup_disabled" });
     expect(replySpy).not.toHaveBeenCalled();
+  });
+
+  it("8. Respects per-account min_gap_seconds so back-to-back ticks do not send a burst", async () => {
+    const uid = `u-wu-gap-${Date.now()}`;
+    const baseTime = new Date("2026-12-30T10:00:00.000Z");
+    const accA = await db.email_accounts.create({
+      data: {
+        id: `acc-gap-a-${Date.now()}`,
+        user_id: uid,
+        provider: "smtp",
+        label: "Gap Sender A",
+        from_email: `gap-a-${Date.now()}@domain.com`,
+        status: "active",
+        warmup_enabled: true,
+        min_gap_seconds: 600,
+        gap_seconds: 600,
+        daily_limit: 50,
+        hourly_limit: 25,
+        imap_host: "imap.domain.com",
+        imap_password_enc: "enc",
+      },
+    });
+    const accB = await db.email_accounts.create({
+      data: {
+        id: `acc-gap-b-${Date.now()}`,
+        user_id: uid,
+        provider: "smtp",
+        label: "Gap Sender B",
+        from_email: `gap-b-${Date.now()}@domain.com`,
+        status: "active",
+        warmup_enabled: true,
+        min_gap_seconds: 600,
+        gap_seconds: 600,
+        daily_limit: 50,
+        hourly_limit: 25,
+        imap_host: "imap.domain.com",
+        imap_password_enc: "enc",
+      },
+    });
+
+    const spy = vi.fn(async (input: any) => ({ messageId: input.explicitMessageId }));
+    const countForPool = () =>
+      spy.mock.calls.filter(
+        ([arg]: any) => arg?.account?.id === accA.id || arg?.account?.id === accB.id
+      ).length;
+
+    await runSelfWarmupTick(spy, baseTime);
+    expect(countForPool()).toBe(2);
+
+    // 2 minutes later (< 600s min_gap_seconds): both accounts must be throttled
+    spy.mockClear();
+    const tooSoon = new Date(baseTime.getTime() + 120 * 1000);
+    await runSelfWarmupTick(spy, tooSoon);
+    expect(countForPool()).toBe(0);
+
+    // 11 minutes later (> 600s min_gap_seconds): accounts can send again
+    spy.mockClear();
+    const allowed = new Date(baseTime.getTime() + 11 * 60 * 1000);
+    await runSelfWarmupTick(spy, allowed);
+    expect(countForPool()).toBe(2);
   });
 });

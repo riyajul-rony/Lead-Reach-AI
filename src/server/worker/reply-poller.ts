@@ -86,6 +86,14 @@ export function isBounceMessage(fromAddress = "", subject = ""): boolean {
   );
 }
 
+export const IMAP_CONSECUTIVE_FAILURE_THRESHOLD = 3;
+
+export function isNoConnectionImapError(code?: string, message?: string): boolean {
+  const c = String(code || "").trim();
+  const m = String(message || "");
+  return c === "NoConnection" || /connection not available|noconnection/i.test(m);
+}
+
 function parseUidValidity(val: unknown): bigint | null {
   if (typeof val === "bigint") return val >= BigInt(0) ? val : null;
   if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
@@ -649,24 +657,26 @@ async function pollSingleInboxAccount(
     const user = creds.imap_username || account.from_email;
     const pass = creds.imap_password;
 
-    if (options.createClient) {
-      client = options.createClient({
-        accountId: account.id,
-        host: creds.imap_host,
-        port,
-        secure,
-        user,
-        pass,
-      });
-      getLastError = attachImapErrorListener(client, {
-        accountId: account.id,
-        host: hostForLog,
-        onError: () => {
-          timedOutOrSocketErrored = true;
-        },
-      });
-    } else {
-      const safe = createSafeImapClient({
+    const createClientHandle = () => {
+      if (options.createClient) {
+        const c = options.createClient({
+          accountId: account.id,
+          host: creds.imap_host,
+          port,
+          secure,
+          user,
+          pass,
+        });
+        const errGetter = attachImapErrorListener(c, {
+          accountId: account.id,
+          host: hostForLog,
+          onError: () => {
+            timedOutOrSocketErrored = true;
+          },
+        });
+        return { client: c, getLastError: errGetter };
+      }
+      return createSafeImapClient({
         accountId: account.id,
         host: creds.imap_host,
         port,
@@ -680,13 +690,19 @@ async function pollSingleInboxAccount(
           timedOutOrSocketErrored = true;
         },
       });
-      client = safe.client;
-      getLastError = safe.getLastError;
-    }
+    };
 
-    await runWithTimeout(
-      (async () => {
-        await client.connect();
+    const maxAttempts = 2;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      timedOutOrSocketErrored = false;
+      const handle = createClientHandle();
+      client = handle.client;
+      getLastError = handle.getLastError;
+
+      try {
+        await runWithTimeout(
+          (async () => {
+            await client.connect();
 
         const lock = await client.getMailboxLock("INBOX");
 
@@ -1030,13 +1046,45 @@ async function pollSingleInboxAccount(
             imap_check_status: "ok",
             imap_checked_at: pollSucceededAt,
             imap_check_error: null,
+            consecutive_imap_failures: 0,
             ...(shouldClearLastError ? { last_error: null } : {}),
           },
         });
-      })(),
-      options.perAccountTimeoutMs,
-      `IMAP poll timeout after ${Math.round(options.perAccountTimeoutMs / 1000)}s`
-    );
+          })(),
+          options.perAccountTimeoutMs,
+          `IMAP poll timeout after ${Math.round(options.perAccountTimeoutMs / 1000)}s`
+        );
+        break;
+      } catch (attemptErr: unknown) {
+        const attemptDetails = extractImapErrorDetails(attemptErr);
+        const attemptClientErr = getLastError();
+        const attemptCode =
+          attemptDetails.code !== "IMAP_ERROR"
+            ? attemptDetails.code
+            : attemptClientErr?.code || "IMAP_ERROR";
+        const attemptMsg =
+          attemptDetails.message || attemptClientErr?.message || "Unknown IMAP error";
+
+        if (attempt < maxAttempts && isNoConnectionImapError(attemptCode, attemptMsg)) {
+          logger.warn(
+            {
+              accountId: account.id,
+              email: account.from_email,
+              host: hostForLog,
+              code: attemptCode,
+              err: attemptMsg,
+              attempt,
+              maxAttempts,
+            },
+            "IMAP poll hit NoConnection; closing client and retrying with a fresh connection"
+          );
+          await safeCloseImapClient(client, { forceClose: true });
+          client = null;
+          continue;
+        }
+        throw attemptErr;
+      }
+    }
   } catch (err: unknown) {
     const errDetails = extractImapErrorDetails(err);
     const clientErr = getLastError();
@@ -1048,20 +1096,30 @@ async function pollSingleInboxAccount(
       timedOutOrSocketErrored = true;
     }
 
-    logger.warn(
-      {
-        accountId: account.id,
-        host: hostForLog,
-        code,
-        err: message,
-      },
-      "Error polling IMAP inbox"
-    );
-
     const errorAt = options.now.toISOString();
     const isAuthError =
       code === "EAUTH" ||
       /EAUTH|AUTHENTICATIONFAILED|Invalid credentials|BadCredentials/i.test(message);
+
+    const prevFailures = Number(account.consecutive_imap_failures) || 0;
+    const nextFailures = prevFailures + 1;
+    const shouldEscalateError = isAuthError || nextFailures >= IMAP_CONSECUTIVE_FAILURE_THRESHOLD;
+
+    logger.warn(
+      {
+        accountId: account.id,
+        email: account.from_email,
+        host: hostForLog,
+        code,
+        err: message,
+        consecutiveFailures: nextFailures,
+        threshold: IMAP_CONSECUTIVE_FAILURE_THRESHOLD,
+        escalated: shouldEscalateError,
+      },
+      shouldEscalateError
+        ? "Error polling IMAP inbox"
+        : "Transient IMAP poll error below escalation threshold"
+    );
 
     const shortError = isAuthError
       ? `IMAP authorization failed (${code}) at ${errorAt}: ${message}`.slice(0, 240)
@@ -1071,11 +1129,16 @@ async function pollSingleInboxAccount(
       .update({
         where: { id: account.id },
         data: {
-          ...(isAuthError ? { status: "needs_attention" } : {}),
-          last_error: shortError,
-          imap_check_status: "error",
+          consecutive_imap_failures: nextFailures,
           imap_checked_at: options.now,
-          imap_check_error: shortError,
+          ...(isAuthError ? { status: "needs_attention" } : {}),
+          ...(shouldEscalateError
+            ? {
+                last_error: shortError,
+                imap_check_status: "error",
+                imap_check_error: shortError,
+              }
+            : {}),
         },
       })
       .catch((dbErr: unknown) => {
