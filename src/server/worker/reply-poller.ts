@@ -735,13 +735,22 @@ async function pollSingleInboxAccount(
             : null;
         let resolvedUidValidity: bigint | null = parseUidValidity(account.last_imap_uidvalidity);
 
+        const warmupUidsToMarkSeen: number[] = [];
+        const fetchedMessages: any[] = [];
+
         try {
-          const status = await client.status("INBOX", {
-            messages: true,
-            uidValidity: true,
-            uidNext: true,
-          });
           const mailboxMeta = (client as any).mailbox || {};
+          const needsStatusCall =
+            mailboxMeta.uidValidity === undefined ||
+            mailboxMeta.exists === undefined ||
+            typeof client.status === "function" && mailboxMeta.uidNext === undefined;
+          const status = needsStatusCall
+            ? await client.status("INBOX", {
+                messages: true,
+                uidValidity: true,
+                uidNext: true,
+              })
+            : null;
           const totalMsgs =
             status && typeof status === "object" && typeof status.messages === "number"
               ? status.messages
@@ -800,6 +809,9 @@ async function pollSingleInboxAccount(
             }
           }
 
+          // CRITICAL: Drain the ImapFlow FETCH stream completely before running any DB queries,
+          // SMTP warm-up replies, or messageFlagsAdd commands. Issuing nested IMAP commands or
+          // stalling the FETCH stream with slow I/O causes ImapFlow deadlocks / ETIMEDOUT.
           if (fetchIterable) {
             for await (const message of fetchIterable) {
               if (typeof message?.uid === "number" && Number.isFinite(message.uid)) {
@@ -810,6 +822,12 @@ async function pollSingleInboxAccount(
                   continue;
                 }
               }
+              fetchedMessages.push(message);
+            }
+          }
+
+          if (fetchedMessages.length > 0) {
+            for (const message of fetchedMessages) {
 
               try {
                 const envelope = message.envelope;
@@ -851,11 +869,9 @@ async function pollSingleInboxAccount(
                       headers: warmupParsed.headers,
                     });
 
-                    try {
-                      if (message.uid) {
-                        await client.messageFlagsAdd(String(message.uid), ["\\Seen"], { uid: true });
-                      }
-                    } catch {}
+                    if (typeof message.uid === "number" && Number.isFinite(message.uid)) {
+                      warmupUidsToMarkSeen.push(message.uid);
+                    }
                     continue;
                   }
                 }
@@ -1024,6 +1040,16 @@ async function pollSingleInboxAccount(
                 // Ignore single message parse error
               }
             }
+          }
+
+          if (warmupUidsToMarkSeen.length > 0 && typeof client.messageFlagsAdd === "function") {
+            try {
+              await client.messageFlagsAdd(
+                warmupUidsToMarkSeen.map(String),
+                ["\\Seen"],
+                { uid: true }
+              );
+            } catch {}
           }
 
           if (maxUidSeen > 0) {

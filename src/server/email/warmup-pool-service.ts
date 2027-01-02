@@ -258,6 +258,35 @@ export async function runSelfWarmupTick(
         }
       }
 
+      // Re-verify both sender and receiver still exist and have warm-up enabled right before sending
+      // (prevents sending after an inbox is deleted or toggled OFF mid-tick).
+      if (db.email_accounts?.findUnique) {
+        const [freshFrom, freshTo] = await Promise.all([
+          db.email_accounts
+            .findUnique({
+              where: { id: fromAccount.id },
+              select: { status: true, warmup_enabled: true },
+            })
+            .catch(() => null),
+          db.email_accounts
+            .findUnique({
+              where: { id: toAccount.id },
+              select: { status: true, warmup_enabled: true },
+            })
+            .catch(() => null),
+        ]);
+        if (
+          !freshFrom ||
+          freshFrom.status !== "active" ||
+          !freshFrom.warmup_enabled ||
+          !freshTo ||
+          freshTo.status !== "active" ||
+          !freshTo.warmup_enabled
+        ) {
+          continue;
+        }
+      }
+
       const capReservation = await reserveAccountDailyCapacity(fromAccount, now);
       if (!capReservation.allowed) {
         throttled++;
@@ -411,7 +440,7 @@ export async function handleIncomingWarmupEmail(
     return { handled: true, replied: false, reason: "log_not_found" };
   }
 
-  // Also stop replying if the original warm-up sender toggled warm-up OFF or became inactive
+  // Also stop replying if the original warm-up sender was deleted, toggled warm-up OFF, or became inactive
   if (log.from_account_id && db.email_accounts?.findUnique) {
     const senderAcc = await db.email_accounts
       .findUnique({
@@ -419,8 +448,12 @@ export async function handleIncomingWarmupEmail(
         select: { status: true, warmup_enabled: true },
       })
       .catch(() => null);
-    if (senderAcc && (senderAcc.status !== "active" || !senderAcc.warmup_enabled)) {
-      return { handled: true, replied: false, reason: "sender_warmup_disabled" };
+    if (!senderAcc || senderAcc.status !== "active" || !senderAcc.warmup_enabled) {
+      return {
+        handled: true,
+        replied: false,
+        reason: !senderAcc ? "sender_deleted" : "sender_warmup_disabled",
+      };
     }
   }
 

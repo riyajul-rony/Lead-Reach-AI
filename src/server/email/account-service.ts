@@ -1026,8 +1026,28 @@ export async function listEmailAccounts(userId: string) {
 
 /**
  * Delete an email account.
+ * First disables warm-up/status so any in-flight warm-up tick or reply poller immediately stops
+ * using this mailbox, cleans up any warm-up logs, and then deletes the account row.
  */
 export async function deleteEmailAccount(userId: string, accountId: string) {
+  await db.email_accounts.updateMany({
+    where: { id: accountId, user_id: userId },
+    data: {
+      status: "disabled",
+      warmup_enabled: false,
+    },
+  });
+
+  if (db.warmup_logs?.deleteMany) {
+    await db.warmup_logs
+      .deleteMany({
+        where: {
+          OR: [{ from_account_id: accountId }, { to_account_id: accountId }],
+        },
+      })
+      .catch(() => null);
+  }
+
   await db.email_accounts.delete({
     where: { id: accountId, user_id: userId },
   });

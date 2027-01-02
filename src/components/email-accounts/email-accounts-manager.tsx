@@ -598,9 +598,21 @@ export function EmailAccountsManager({
     setDeletingId(accountToDelete.id);
     try {
       const res = await fetch(`/api/v1/email-accounts/${accountToDelete.id}`, { method: "DELETE" });
+      const json = await res.json().catch(() => ({}));
       if (res.ok) {
         setAccounts((prev) => prev.filter((a) => a.id !== accountToDelete.id));
+        setBannerNotice({ type: "success", text: `Removed ${accountToDelete.email} and stopped its warm-up.` });
+      } else {
+        setBannerNotice({
+          type: "error",
+          text: json.error || `Failed to delete ${accountToDelete.email}. It may still be active.`,
+        });
       }
+    } catch (err: any) {
+      setBannerNotice({
+        type: "error",
+        text: err?.message || `Failed to delete ${accountToDelete.email}.`,
+      });
     } finally {
       setDeletingId(null);
       setAccountToDelete(null);

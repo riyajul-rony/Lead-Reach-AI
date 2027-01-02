@@ -508,4 +508,54 @@ describe("Phase 3 Step 5: Self Warm-up Pool", () => {
     await runSelfWarmupTick(spy, allowed);
     expect(countForPool()).toBe(2);
   });
+
+  it("9. Never sends a warm-up reply when the original sender account has been deleted", async () => {
+    const uid = `u-wu-del-${Date.now()}`;
+    const receiver = await db.email_accounts.create({
+      data: {
+        id: `acc-del-rx-${Date.now()}`,
+        user_id: uid,
+        provider: "smtp",
+        label: "Active Receiver",
+        from_email: `del-rx-${Date.now()}@domain.com`,
+        status: "active",
+        warmup_enabled: true,
+        daily_limit: 50,
+        hourly_limit: 25,
+        imap_host: "imap.domain.com",
+        imap_password_enc: "enc",
+      },
+    });
+    const deletedSenderId = `acc-gone-${Date.now()}`;
+    const logId = `wu-log-deleted-${Date.now()}`;
+    await db.warmup_logs.create({
+      data: {
+        id: logId,
+        user_id: uid,
+        from_account_id: deletedSenderId,
+        to_account_id: receiver.id,
+        message_id: `<warmup-${logId}@gmail.com>`,
+        subject: "From deleted inbox",
+        status: "sent",
+        sent_at: new Date(),
+      },
+    });
+
+    const replySpy = vi.fn(async () => ({ messageId: "<reply>" }));
+    const res = await handleIncomingWarmupEmail(
+      {
+        receivingAccount: receiver,
+        fromAddress: "deleted-sender@gmail.com",
+        messageId: `<warmup-${logId}@gmail.com>`,
+        subject: "From deleted inbox",
+        headers: new Map([
+          [WARMUP_HEADER.toLowerCase(), "true"],
+          [WARMUP_ID_HEADER.toLowerCase(), logId],
+        ]),
+      },
+      replySpy
+    );
+    expect(res).toEqual({ handled: true, replied: false, reason: "sender_deleted" });
+    expect(replySpy).not.toHaveBeenCalled();
+  });
 });
