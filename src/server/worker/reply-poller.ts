@@ -684,9 +684,9 @@ async function pollSingleInboxAccount(
         secure,
         user,
         pass,
-        connectionTimeout: 10_000,
-        greetingTimeout: 7_000,
-        socketTimeout: 30_000,
+        connectionTimeout: 15_000,
+        greetingTimeout: 10_000,
+        socketTimeout: 60_000,
         tls: {
           servername: hostForLog,
           rejectUnauthorized: false,
@@ -1198,8 +1198,8 @@ export async function pollInboxesForReplies(
     return { checked: 0, repliesFound: 0, bouncesFound: 0, autoRepliesFound: 0 };
   }
 
-  const perAccountTimeoutMs = options.perAccountTimeoutMs ?? 75_000;
-  const concurrency = Math.max(1, Math.min(options.concurrency ?? 3, accountsWithImap.length));
+  const perAccountTimeoutMs = options.perAccountTimeoutMs ?? 90_000;
+  const concurrency = Math.max(1, Math.min(options.concurrency ?? 1, accountsWithImap.length));
   const now = options.now ?? new Date();
 
   let checkedCount = 0;
