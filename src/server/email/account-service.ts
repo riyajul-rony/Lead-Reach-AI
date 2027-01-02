@@ -1,6 +1,11 @@
 import nodemailer from "nodemailer";
 import { effectiveDailyLimit, normalizeMailboxPlanType } from "@/lib/mailbox-daily-limit";
 import { MAILBOX_TEST_TIMEOUT_MS, redactCredentialSecrets } from "@/lib/mailbox-test";
+import {
+  normalizeMailboxPassword,
+  resolveImapSecurity,
+  resolveSmtpSecurity,
+} from "@/lib/mailbox-transport";
 import { db } from "@/server/db";
 import { encrypt, decrypt } from "@/server/crypto";
 import { logger } from "@/server/logger";
@@ -471,20 +476,25 @@ export async function testSmtpConnection(
     return { ok: false, error: "SMTP host is required." };
   }
 
-  const secure = config.security === "ssl" || Number(config.port) === 465;
+  const resolvedSmtp = resolveSmtpSecurity(config.port, config.security);
+  const host = config.host.trim();
+  const port = Number(config.port) || (resolvedSmtp.secure ? 465 : 587);
+  const password = normalizeMailboxPassword(config.password, host || config.username);
 
   const transporter = nodemailer.createTransport({
-    host: config.host.trim(),
-    port: Number(config.port),
-    secure,
+    host,
+    port,
+    secure: resolvedSmtp.secure,
+    ...(resolvedSmtp.requireTLS ? { requireTLS: true } : {}),
     auth:
-      config.username && config.password
+      config.username && password
         ? {
             user: config.username.trim(),
-            pass: config.password,
+            pass: password,
           }
         : undefined,
     tls: {
+      servername: host,
       rejectUnauthorized: false,
     },
     connectionTimeout: 7000,
@@ -525,18 +535,22 @@ export async function testImapConnection(
     return { ok: false, error: "IMAP username and password are required." };
   }
 
-  const secure = config.security === "ssl" || Number(config.port) === 993;
+  const host = config.host.trim();
+  const port = Number(config.port) || 993;
+  const resolvedImap = resolveImapSecurity(port, config.security);
+  const password = normalizeMailboxPassword(config.password, host || config.username);
 
   const { client, getLastError } = createSafeImapClient({
-    host: config.host,
-    port: Number(config.port) || 993,
-    secure,
+    host,
+    port,
+    secure: resolvedImap.secure,
     user: config.username,
-    pass: config.password,
-    connectionTimeout: 7000,
-    greetingTimeout: 5000,
-    socketTimeout: 12_000,
+    pass: password,
+    connectionTimeout: 10_000,
+    greetingTimeout: 7_000,
+    socketTimeout: 15_000,
     tls: {
+      servername: host,
       rejectUnauthorized: false,
     },
   });
@@ -582,9 +596,22 @@ export async function createEmailAccount(userId: string, input: CreateEmailAccou
   const hourlyCap = Math.min(Math.max(input.hourly_limit ?? 25, 1), 25);
   const dailyCap = Math.min(Math.max(input.daily_limit ?? 150, 1), 500);
 
-  const smtpPassEnc = input.smtp_password ? encrypt(input.smtp_password) : null;
-  const imapPass = input.imap_password || input.smtp_password;
-  const imapPassEnc = imapPass ? encrypt(imapPass) : null;
+  const smtpPortNum = input.smtp_port ? Number(input.smtp_port) : null;
+  const resolvedSmtp = resolveSmtpSecurity(smtpPortNum, input.smtp_security);
+  const imapPortNum = input.imap_port ? Number(input.imap_port) : 993;
+  const resolvedImap = resolveImapSecurity(imapPortNum, input.imap_security);
+
+  const cleanSmtpPass = normalizeMailboxPassword(
+    input.smtp_password,
+    input.smtp_host || input.from_email
+  );
+  const smtpPassEnc = cleanSmtpPass ? encrypt(cleanSmtpPass) : null;
+  const rawImapPass = input.imap_password || input.smtp_password;
+  const cleanImapPass = normalizeMailboxPassword(
+    rawImapPass,
+    input.imap_host || input.smtp_host || input.from_email
+  );
+  const imapPassEnc = cleanImapPass ? encrypt(cleanImapPass) : null;
   const imapUser = input.imap_username || input.smtp_username;
 
   const domain = input.from_email.split("@")[1] || "";
@@ -645,13 +672,13 @@ export async function createEmailAccount(userId: string, input: CreateEmailAccou
       reply_inbox_account_id: trimmedReplyInboxId,
       signature: input.signature?.trim() || null,
       smtp_host: input.smtp_host ? input.smtp_host.trim() : null,
-      smtp_port: input.smtp_port ? Number(input.smtp_port) : null,
-      smtp_security: input.smtp_security || "tls",
+      smtp_port: smtpPortNum,
+      smtp_security: resolvedSmtp.security,
       smtp_username: input.smtp_username ? input.smtp_username.trim() : null,
       smtp_password_enc: smtpPassEnc,
       imap_host: input.imap_host ? input.imap_host.trim() : null,
-      imap_port: input.imap_port ? Number(input.imap_port) : null,
-      imap_security: input.imap_security || "ssl",
+      imap_port: imapPortNum,
+      imap_security: resolvedImap.security,
       imap_username: imapUser?.trim() || null,
       imap_password_enc: imapPassEnc,
       hourly_limit: hourlyCap,
@@ -856,12 +883,34 @@ export async function updateEmailAccount(
   }
 
   if (updates.smtp_password) {
-    dataPayload.smtp_password_enc = encrypt(updates.smtp_password);
+    const cleanSmtpPass = normalizeMailboxPassword(
+      updates.smtp_password,
+      dataPayload.smtp_host || existing.smtp_host || existing.from_email
+    );
+    dataPayload.smtp_password_enc = encrypt(cleanSmtpPass);
   }
   if (updates.imap_password) {
-    dataPayload.imap_password_enc = encrypt(updates.imap_password);
+    const cleanImapPass = normalizeMailboxPassword(
+      updates.imap_password,
+      dataPayload.imap_host || existing.imap_host || existing.from_email
+    );
+    dataPayload.imap_password_enc = encrypt(cleanImapPass);
   } else if (isReconnectingLegacyOAuth && updates.smtp_password && !existing.imap_password_enc) {
-    dataPayload.imap_password_enc = encrypt(updates.smtp_password);
+    const cleanSmtpPass = normalizeMailboxPassword(
+      updates.smtp_password,
+      dataPayload.imap_host || existing.imap_host || existing.from_email
+    );
+    dataPayload.imap_password_enc = encrypt(cleanSmtpPass);
+  }
+  if (dataPayload.smtp_port !== undefined || dataPayload.smtp_security !== undefined) {
+    const effectiveSmtpPort = dataPayload.smtp_port ?? existing.smtp_port ?? 587;
+    const effectiveSmtpSecurity = dataPayload.smtp_security ?? existing.smtp_security;
+    dataPayload.smtp_security = resolveSmtpSecurity(effectiveSmtpPort, effectiveSmtpSecurity).security;
+  }
+  if (dataPayload.imap_port !== undefined || dataPayload.imap_security !== undefined) {
+    const effectiveImapPort = dataPayload.imap_port ?? existing.imap_port ?? 993;
+    const effectiveImapSecurity = dataPayload.imap_security ?? existing.imap_security;
+    dataPayload.imap_security = resolveImapSecurity(effectiveImapPort, effectiveImapSecurity).security;
   }
   if (isReconnectingLegacyOAuth && !dataPayload.imap_host && !existing.imap_host && (updates.smtp_host || existing.smtp_host)) {
     const derived = deriveImapFromSmtp(updates.smtp_host || existing.smtp_host);
@@ -996,8 +1045,18 @@ export async function getDecryptedAccountCredentials(accountId: string) {
 
   return {
     ...account,
-    smtp_password: account.smtp_password_enc ? decrypt(account.smtp_password_enc) : "",
-    imap_password: account.imap_password_enc ? decrypt(account.imap_password_enc) : "",
+    smtp_password: account.smtp_password_enc
+      ? normalizeMailboxPassword(
+          decrypt(account.smtp_password_enc),
+          account.smtp_host || account.from_email
+        )
+      : "",
+    imap_password: account.imap_password_enc
+      ? normalizeMailboxPassword(
+          decrypt(account.imap_password_enc),
+          account.imap_host || account.from_email
+        )
+      : "",
     oauth_access_token: account.oauth_access_token_enc ? decrypt(account.oauth_access_token_enc) : "",
     oauth_refresh_token: account.oauth_refresh_token_enc ? decrypt(account.oauth_refresh_token_enc) : "",
   };

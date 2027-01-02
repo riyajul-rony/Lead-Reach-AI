@@ -11,7 +11,7 @@ export interface SafeImapClientOptions {
   connectionTimeout?: number;
   greetingTimeout?: number;
   socketTimeout?: number;
-  tls?: { rejectUnauthorized?: boolean };
+  tls?: { rejectUnauthorized?: boolean; servername?: string };
   onClientError?: (err: { message: string; code?: string }) => void;
 }
 
@@ -24,13 +24,36 @@ export interface SafeImapClientHandle {
  * Extracts a safe, credential-free error code and message from an unknown IMAP error.
  */
 export function extractImapErrorDetails(err: unknown): { code: string; message: string } {
-  const anyErr = err as { code?: unknown; responseStatus?: unknown; message?: unknown } | null;
+  const anyErr = err as {
+    code?: unknown;
+    responseStatus?: unknown;
+    responseText?: unknown;
+    authenticationFailed?: unknown;
+    message?: unknown;
+    cause?: unknown;
+  } | null;
+  const causeErr = anyErr?.cause as { code?: unknown; message?: unknown } | undefined;
+
   const rawCode =
+    (anyErr?.authenticationFailed ? "AUTHENTICATIONFAILED" : "") ||
     (typeof anyErr?.code === "string" && anyErr.code.trim()) ||
     (typeof anyErr?.responseStatus === "string" && anyErr.responseStatus.trim()) ||
+    (typeof causeErr?.code === "string" && causeErr.code.trim()) ||
     "IMAP_ERROR";
-  const rawMessage = err instanceof Error ? err.message : String(err || "Unknown IMAP error");
-  const cleanMessage = rawMessage.replace(/\s+/g, " ").trim().slice(0, 180) || "Unknown IMAP error";
+
+  const baseMessage = err instanceof Error ? err.message : String(err || "Unknown IMAP error");
+  const extraDetail =
+    typeof anyErr?.responseText === "string" && anyErr.responseText.trim()
+      ? anyErr.responseText.trim()
+      : typeof causeErr?.message === "string" && causeErr.message.trim()
+        ? causeErr.message.trim()
+        : "";
+  const combined =
+    extraDetail && !baseMessage.includes(extraDetail)
+      ? `${baseMessage}: ${extraDetail}`
+      : baseMessage;
+
+  const cleanMessage = combined.replace(/\s+/g, " ").trim().slice(0, 180) || "Unknown IMAP error";
   return { code: rawCode, message: cleanMessage };
 }
 
@@ -69,9 +92,11 @@ export function attachImapErrorListener(
  * attached before connect() can be called. Never logs credentials.
  */
 export function createSafeImapClient(opts: SafeImapClientOptions): SafeImapClientHandle {
+  const host = opts.host.trim();
+  const port = Number(opts.port) || 993;
   const client = new ImapFlow({
-    host: opts.host.trim(),
-    port: Number(opts.port) || 993,
+    host,
+    port,
     secure: opts.secure,
     auth: {
       user: opts.user.trim(),
@@ -81,7 +106,10 @@ export function createSafeImapClient(opts: SafeImapClientOptions): SafeImapClien
     connectionTimeout: opts.connectionTimeout ?? 10_000,
     greetingTimeout: opts.greetingTimeout ?? 7_000,
     socketTimeout: opts.socketTimeout ?? 30_000,
-    ...(opts.tls ? { tls: opts.tls } : {}),
+    tls: {
+      servername: host,
+      ...(opts.tls || {}),
+    },
   });
 
   const getLastError = attachImapErrorListener(client as unknown as { on?: (...args: any[]) => unknown }, {

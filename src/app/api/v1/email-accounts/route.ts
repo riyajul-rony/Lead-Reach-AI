@@ -10,6 +10,7 @@ import {
 import { assertLimit } from "@/server/billing/limits";
 import { assertTrialActive, isTrialExpiredError } from "@/server/billing/trial";
 import { trialExpiredJsonResponse } from "@/server/billing/trial-response";
+import { resolveImapSecurity, resolveSmtpSecurity } from "@/lib/mailbox-transport";
 import { db } from "@/server/db";
 import { logger } from "@/server/logger";
 import { z } from "zod";
@@ -19,7 +20,7 @@ const createAccountSchema = z.object({
   from_email: z.string().email("Valid sender email is required"),
   smtp_host: z.string().min(1, "SMTP host is required"),
   smtp_port: z.coerce.number().min(1).max(65535),
-  smtp_security: z.enum(["ssl", "tls", "starttls", "none"]).default("ssl"),
+  smtp_security: z.enum(["ssl", "tls", "starttls", "none"]).optional(),
   smtp_password: z.string().min(1, "Password is required"),
 
   // smtp_username defaults to from_email if omitted
@@ -138,10 +139,11 @@ export async function POST(req: NextRequest) {
     emailPrefix;
 
   // Auto-derive IMAP from SMTP host if not explicitly provided
+  const resolvedSmtp = resolveSmtpSecurity(input.smtp_port, input.smtp_security);
   const derived = deriveImapFromSmtp(input.smtp_host);
   const imapHost = input.imap_host?.trim() || derived.host;
   const imapPort = input.imap_port || derived.port;
-  const imapSecurity = input.imap_security || derived.security;
+  const imapSecurity = resolveImapSecurity(imapPort, input.imap_security || derived.security).security;
   const imapUsername = (input.imap_username || smtpUsername).trim();
   const imapPassword = input.imap_password || input.smtp_password;
 
@@ -159,7 +161,7 @@ export async function POST(req: NextRequest) {
       testSmtpConnection({
         host: input.smtp_host,
         port: input.smtp_port,
-        security: input.smtp_security,
+        security: resolvedSmtp.security,
         username: smtpUsername,
         password: input.smtp_password,
       }),
@@ -205,7 +207,7 @@ export async function POST(req: NextRequest) {
       signature: input.signature || undefined,
       smtp_host: input.smtp_host,
       smtp_port: input.smtp_port,
-      smtp_security: input.smtp_security,
+      smtp_security: resolvedSmtp.security,
       smtp_username: smtpUsername,
       smtp_password: input.smtp_password,
       imap_host: imapHost,

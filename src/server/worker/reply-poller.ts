@@ -1,5 +1,6 @@
 import type { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
+import { resolveImapSecurity } from "@/lib/mailbox-transport";
 import { db } from "@/server/db";
 import { logger } from "@/server/logger";
 import { getDecryptedAccountCredentials, isImapErrorMessage } from "@/server/email/account-service";
@@ -651,9 +652,9 @@ async function pollSingleInboxAccount(
       return { checked: 1, repliesFound: 0, bouncesFound: 0, autoRepliesFound: 0 };
     }
 
-    hostForLog = String(creds.imap_host);
-    const port = creds.imap_port || 993;
-    const secure = creds.imap_security === "ssl" || port === 993;
+    hostForLog = String(creds.imap_host).trim();
+    const port = Number(creds.imap_port) || 993;
+    const secure = resolveImapSecurity(port, creds.imap_security).secure;
     const user = creds.imap_username || account.from_email;
     const pass = creds.imap_password;
 
@@ -678,7 +679,7 @@ async function pollSingleInboxAccount(
       }
       return createSafeImapClient({
         accountId: account.id,
-        host: creds.imap_host,
+        host: hostForLog,
         port,
         secure,
         user,
@@ -686,6 +687,10 @@ async function pollSingleInboxAccount(
         connectionTimeout: 10_000,
         greetingTimeout: 7_000,
         socketTimeout: 30_000,
+        tls: {
+          servername: hostForLog,
+          rejectUnauthorized: false,
+        },
         onClientError: () => {
           timedOutOrSocketErrored = true;
         },
@@ -1088,9 +1093,19 @@ async function pollSingleInboxAccount(
   } catch (err: unknown) {
     const errDetails = extractImapErrorDetails(err);
     const clientErr = getLastError();
+    const hitNoConnection = isNoConnectionImapError(errDetails.code, errDetails.message);
+    // ImapFlow rejects pending commands with generic NoConnection after an underlying socket/auth error.
+    // Prefer the captured underlying error code/message so logs and UI show the actionable cause.
     const code =
-      errDetails.code !== "IMAP_ERROR" ? errDetails.code : clientErr?.code || "IMAP_ERROR";
-    const message = errDetails.message || clientErr?.message || "Unknown IMAP error";
+      hitNoConnection && clientErr?.code
+        ? clientErr.code
+        : errDetails.code !== "IMAP_ERROR"
+          ? errDetails.code
+          : clientErr?.code || "IMAP_ERROR";
+    const message =
+      hitNoConnection && clientErr?.message
+        ? clientErr.message
+        : errDetails.message || clientErr?.message || "Unknown IMAP error";
 
     if (/timeout/i.test(message) || code === "ETIMEDOUT") {
       timedOutOrSocketErrored = true;

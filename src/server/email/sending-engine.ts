@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import nodemailer from "nodemailer";
+import { resolveSmtpSecurity } from "@/lib/mailbox-transport";
 import { db } from "@/server/db";
 import { activeCampaignWhere } from "@/server/email/campaign-filters";
 import { logger } from "@/server/logger";
@@ -421,13 +422,22 @@ export async function dispatchEmailTransport(
     throw new Error("Invalid SMTP credentials for account");
   }
 
+  const smtpHost = creds.smtp_host.trim();
+  const smtpPort = Number(creds.smtp_port) || 587;
+  const resolvedSmtp = resolveSmtpSecurity(smtpPort, creds.smtp_security);
+
   const transport = nodemailer.createTransport({
-    host: creds.smtp_host,
-    port: creds.smtp_port || 587,
-    secure: creds.smtp_security === "ssl" || creds.smtp_port === 465,
+    host: smtpHost,
+    port: smtpPort,
+    secure: resolvedSmtp.secure,
+    ...(resolvedSmtp.requireTLS ? { requireTLS: true } : {}),
     auth: {
       user: creds.smtp_username || account.from_email,
       pass: creds.smtp_password,
+    },
+    tls: {
+      servername: smtpHost,
+      rejectUnauthorized: false,
     },
     connectionTimeout: 8000,
     greetingTimeout: 6000,

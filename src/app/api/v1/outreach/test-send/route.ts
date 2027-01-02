@@ -6,6 +6,7 @@ import { resolveUserWorkspaceBusinessAddress } from "@/server/workspace/settings
 import { formatFromHeader, resolveSenderFirstName } from "@/server/email/sender-identity";
 import { assertTrialActive, isTrialExpiredError } from "@/server/billing/trial";
 import { trialExpiredJsonResponse } from "@/server/billing/trial-response";
+import { resolveSmtpSecurity } from "@/lib/mailbox-transport";
 import { logger } from "@/server/logger";
 import nodemailer from "nodemailer";
 import { z } from "zod";
@@ -120,10 +121,13 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    const smtpPort = Number(creds.smtp_port) || 587;
+    const resolvedSmtp = resolveSmtpSecurity(smtpPort, creds.smtp_security);
     const transporter = nodemailer.createTransport({
       host: smtpHost,
-      port: Number(creds.smtp_port) || 587,
-      secure: creds.smtp_security === "ssl" || Number(creds.smtp_port) === 465,
+      port: smtpPort,
+      secure: resolvedSmtp.secure,
+      ...(resolvedSmtp.requireTLS ? { requireTLS: true } : {}),
       auth:
         creds.smtp_username && creds.smtp_password
           ? {
@@ -131,6 +135,10 @@ export async function POST(req: NextRequest) {
               pass: creds.smtp_password,
             }
           : undefined,
+      tls: {
+        servername: smtpHost,
+        rejectUnauthorized: false,
+      },
       connectionTimeout: 10000,
       greetingTimeout: 8000,
     });

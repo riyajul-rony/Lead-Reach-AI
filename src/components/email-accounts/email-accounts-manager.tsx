@@ -38,6 +38,10 @@ import {
   getReplyCapabilityInfo,
 } from "@/lib/warmup-ui";
 import {
+  resolveImapSecurity,
+  resolveSmtpSecurity,
+} from "@/lib/mailbox-transport";
+import {
   GmailAppPasswordGuide,
   stripAppPasswordSpaces,
 } from "@/components/warmup/gmail-app-password-guide";
@@ -152,7 +156,7 @@ const PROVIDER_PRESETS = [
   {
     id: "gmail",
     name: "Gmail (App Password)",
-    hint: "Uses smtp.gmail.com:587 (TLS) + imap.gmail.com:993 (SSL) · Spaces removed from App Password automatically",
+    hint: "Uses smtp.gmail.com:587 (STARTTLS) + imap.gmail.com:993 (SSL) · Spaces removed from App Password automatically",
     smtp_host: "smtp.gmail.com",
     smtp_port: 587,
     ssl: false,
@@ -617,6 +621,8 @@ export function EmailAccountsManager({
     setFormError(null);
 
     try {
+      const resolvedSmtp = resolveSmtpSecurity(smtpPort, sslEnabled ? "ssl" : "tls");
+      const resolvedImap = resolveImapSecurity(imapPort || 993, imapSslEnabled ? "ssl" : "tls");
       const res = await fetch("/api/v1/email-accounts/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -624,14 +630,14 @@ export function EmailAccountsManager({
           smtp: {
             host: trimmedHost,
             port: smtpPort,
-            security: sslEnabled ? "ssl" : "tls",
+            security: resolvedSmtp.security,
             username: trimmedEmail,
             password: normalizedPassword,
           },
           imap: {
             host: resolvedImapHost,
             port: imapPort || 993,
-            security: imapSslEnabled ? "ssl" : "tls",
+            security: resolvedImap.security,
             username: trimmedEmail,
             password: normalizedPassword,
           },
@@ -701,9 +707,9 @@ export function EmailAccountsManager({
     setFormError(null);
 
     try {
-      const smtpSecurity = sslEnabled ? "ssl" : "tls";
-      const imapSecurity = imapSslEnabled ? "ssl" : "tls";
+      const smtpSecurity = resolveSmtpSecurity(smtpPort, sslEnabled ? "ssl" : "tls").security;
       const resolvedImapPort = imapPort || 993;
+      const imapSecurity = resolveImapSecurity(resolvedImapPort, imapSslEnabled ? "ssl" : "tls").security;
 
       const patchExistingAccount = async (targetId: string) => {
         const patchRes = await fetch(`/api/v1/email-accounts/${targetId}`, {
@@ -1660,7 +1666,9 @@ export function EmailAccountsManager({
                   <button
                     type="button"
                     onClick={() => {
-                      setSslEnabled(!sslEnabled);
+                      const nextSsl = !sslEnabled;
+                      setSslEnabled(nextSsl);
+                      setSmtpPort(nextSsl ? 465 : 587);
                       setTestResult(null);
                     }}
                     className={`w-full h-9 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
@@ -1670,7 +1678,7 @@ export function EmailAccountsManager({
                     }`}
                   >
                     <Lock size={12} />
-                    {sslEnabled ? "SSL (Port 465)" : "TLS (Port 587)"}
+                    {sslEnabled ? "SSL (Port 465)" : "STARTTLS (Port 587)"}
                   </button>
                 </div>
               </div>
@@ -1713,7 +1721,9 @@ export function EmailAccountsManager({
                   <button
                     type="button"
                     onClick={() => {
-                      setImapSslEnabled(!imapSslEnabled);
+                      const nextSsl = !imapSslEnabled;
+                      setImapSslEnabled(nextSsl);
+                      setImapPort(nextSsl ? 993 : 143);
                       setTestResult(null);
                     }}
                     className={`w-full h-9 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
